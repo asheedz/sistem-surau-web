@@ -328,15 +328,17 @@ def get_maklumat_surau():
     return "Surau An Najdah", ""
 
 def get_baki_dana_semasa():
-    """Mengira baki keseluruhan dana tabung surau semasa berdasarkan lejar urusniaga."""
+    """Mengira baki keseluruhan dana tabung surau semasa berdasarkan lejar urusniaga serta komitmen baucar lulus."""
     conn = get_db_connection()
     c = conn.cursor()
-    c.execute("SELECT SUM(amaun) FROM urusniaga WHERE jenis LIKE '%Masuk%'")
-    tot_in = c.fetchone()[0] or 0.0
-    c.execute("SELECT SUM(amaun) FROM urusniaga WHERE jenis LIKE '%Keluar%'")
-    tot_out = c.fetchone()[0] or 0.0
+    c.execute("SELECT COALESCE(SUM(amaun), 0.0) FROM urusniaga WHERE jenis LIKE '%Masuk%'")
+    tot_in = float(c.fetchone()[0] or 0.0)
+    c.execute("SELECT COALESCE(SUM(amaun), 0.0) FROM urusniaga WHERE jenis LIKE '%Keluar%'")
+    tot_out = float(c.fetchone()[0] or 0.0)
+    c.execute("SELECT COALESCE(SUM(amaun), 0.0) FROM payment_vouchers WHERE status = 'Diluluskan' AND urusniaga_id IS NULL")
+    pv_komitmen = float(c.fetchone()[0] or 0.0)
     conn.close()
-    return tot_in, tot_out, (tot_in - tot_out)
+    return tot_in, tot_out, (tot_in - tot_out - pv_komitmen)
 
 # diubah 23/11/2026
 def jana_no_baucar_seterusnya(tahun_str=None):
@@ -1114,30 +1116,38 @@ def main_app():
     if pilihan == "📊 Papan Pemuka & Carta":
         st.subheader("📊 Papan Pemuka & Ringkasan Aliran Tunai")
         conn = get_db_connection()
-        
+
         df_months = pd.read_sql_query(
             """SELECT DISTINCT COALESCE(NULLIF(TRIM(bulan_tahun), ''), SUBSTR(TRIM(tarikh), 1, 7)) AS bulan_tahun
                FROM urusniaga
                WHERE COALESCE(NULLIF(TRIM(bulan_tahun), ''), SUBSTR(TRIM(tarikh), 1, 7)) != ''
+               UNION
+               SELECT DISTINCT SUBSTR(TRIM(tarikh_baucar), 1, 7) AS bulan_tahun
+               FROM payment_vouchers
+               WHERE TRIM(tarikh_baucar) != ''
                ORDER BY bulan_tahun DESC""",
             conn
         )
-        months_list = df_months['bulan_tahun'].tolist() if not df_months.empty else [masa_sekarang().strftime("%Y-%m")]
-        
+        months_list = df_months['bulan_tahun'].dropna().tolist() if not df_months.empty else [masa_sekarang().strftime("%Y-%m")]
+
         df_years = pd.read_sql_query(
             """SELECT DISTINCT SUBSTR(TRIM(tarikh), 1, 4) AS thn
                FROM urusniaga
                WHERE TRIM(tarikh) != ''
+               UNION
+               SELECT DISTINCT SUBSTR(TRIM(tarikh_baucar), 1, 4) AS thn
+               FROM payment_vouchers
+               WHERE TRIM(tarikh_baucar) != ''
                ORDER BY thn DESC""",
             conn
         )
-        years_list = df_years['thn'].tolist() if not df_years.empty else [masa_sekarang().strftime("%Y")]
-        
+        years_list = df_years['thn'].dropna().tolist() if not df_years.empty else [masa_sekarang().strftime("%Y")]
+
         c1, c2, c3 = st.columns([1, 1, 2])
         mod = c1.selectbox("Mod Paparan", ["Bulanan", "Tahunan"])
 
         amt_expr = "COALESCE(SUM(CAST(REPLACE(TRIM(CAST(amaun AS TEXT)), ',', '') AS REAL)), 0.0)"
-        
+
         if mod == "Bulanan":
             period = c2.selectbox("Pilih Bulan", months_list)
             bln_filter = "COALESCE(NULLIF(TRIM(bulan_tahun), ''), SUBSTR(TRIM(tarikh), 1, 7)) = ?"
@@ -1149,6 +1159,17 @@ def main_app():
                          GROUP BY TRIM(kategori)
                          HAVING jumlah > 0
                          ORDER BY jumlah DESC"""
+            query_pv_komitmen = f"""SELECT {amt_expr} FROM payment_vouchers
+                                    WHERE SUBSTR(TRIM(tarikh_baucar), 1, 7) = ?
+                                      AND status = 'Diluluskan'
+                                      AND urusniaga_id IS NULL"""
+            query_pv_komitmen_cat = f"""SELECT TRIM(kategori) AS kategori, {amt_expr} AS jumlah
+                                        FROM payment_vouchers
+                                        WHERE SUBSTR(TRIM(tarikh_baucar), 1, 7) = ?
+                                          AND status = 'Diluluskan'
+                                          AND urusniaga_id IS NULL
+                                        GROUP BY TRIM(kategori)
+                                        HAVING jumlah > 0"""
             val = (period,)
             tahun_semak = period[:4]
         else:
@@ -1162,22 +1183,81 @@ def main_app():
                          GROUP BY TRIM(kategori)
                          HAVING jumlah > 0
                          ORDER BY jumlah DESC"""
+            query_pv_komitmen = f"""SELECT {amt_expr} FROM payment_vouchers
+                                    WHERE SUBSTR(TRIM(tarikh_baucar), 1, 4) = ?
+                                      AND status = 'Diluluskan'
+                                      AND urusniaga_id IS NULL"""
+            query_pv_komitmen_cat = f"""SELECT TRIM(kategori) AS kategori, {amt_expr} AS jumlah
+                                        FROM payment_vouchers
+                                        WHERE SUBSTR(TRIM(tarikh_baucar), 1, 4) = ?
+                                          AND status = 'Diluluskan'
+                                          AND urusniaga_id IS NULL
+                                        GROUP BY TRIM(kategori)
+                                        HAVING jumlah > 0"""
             val = (period,)
             tahun_semak = period
-            
+
         c = conn.cursor()
         c.execute(query_in, val)
         tot_in = float(c.fetchone()[0] or 0.0)
         c.execute(query_out, val)
         tot_out = float(c.fetchone()[0] or 0.0)
         baki = tot_in - tot_out
-        
+
+        # Kira komitmen baucar yang telah diluluskan tetapi belum direkod ke lejar urusniaga
+        c.execute(query_pv_komitmen, val)
+        tot_pv_komitmen = float(c.fetchone()[0] or 0.0)
+        baki_unjuran = baki - tot_pv_komitmen
+
+        # Kira juga keseluruhan baki tabung & keseluruhan komitmen PV diluluskan belum ke lejar
+        c.execute(f"SELECT {amt_expr} FROM urusniaga WHERE LOWER(TRIM(jenis)) LIKE '%masuk%'")
+        all_in = float(c.fetchone()[0] or 0.0)
+        c.execute(f"SELECT {amt_expr} FROM urusniaga WHERE LOWER(TRIM(jenis)) LIKE '%keluar%'")
+        all_out = float(c.fetchone()[0] or 0.0)
+        c.execute(f"SELECT {amt_expr} FROM payment_vouchers WHERE status = 'Diluluskan' AND urusniaga_id IS NULL")
+        all_pv_komitmen = float(c.fetchone()[0] or 0.0)
+        baki_tabung_lejar = all_in - all_out
+        baki_tabung_bersih = baki_tabung_lejar - all_pv_komitmen
+
         df_cat = pd.read_sql_query(query_cat, conn, params=val)
         if not df_cat.empty:
             df_cat["kategori"] = df_cat["kategori"].fillna("Lain-lain Perbelanjaan")
             df_cat["jumlah"] = pd.to_numeric(df_cat["jumlah"], errors="coerce").fillna(0.0)
             df_cat = df_cat[df_cat["jumlah"] > 0]
-        
+
+        df_pv_kom_cat = pd.read_sql_query(query_pv_komitmen_cat, conn, params=val)
+        if not df_pv_kom_cat.empty:
+            df_pv_kom_cat["kategori"] = df_pv_kom_cat["kategori"].fillna("Lain-lain Perbelanjaan")
+            df_pv_kom_cat["jumlah"] = pd.to_numeric(df_pv_kom_cat["jumlah"], errors="coerce").fillna(0.0)
+            df_pv_kom_cat = df_pv_kom_cat[df_pv_kom_cat["jumlah"] > 0]
+
+        # Data trend bulanan untuk carta perbandingan aliran tunai tahun semasa
+        df_trend_in = pd.read_sql_query(
+            f"""SELECT COALESCE(NULLIF(TRIM(bulan_tahun), ''), SUBSTR(TRIM(tarikh), 1, 7)) AS bulan,
+                       {amt_expr} AS penerimaan
+                FROM urusniaga
+                WHERE SUBSTR(TRIM(tarikh), 1, 4) = ? AND LOWER(TRIM(jenis)) LIKE '%masuk%'
+                GROUP BY bulan ORDER BY bulan ASC""",
+            conn, params=(tahun_semak,)
+        )
+        df_trend_out = pd.read_sql_query(
+            f"""SELECT COALESCE(NULLIF(TRIM(bulan_tahun), ''), SUBSTR(TRIM(tarikh), 1, 7)) AS bulan,
+                       {amt_expr} AS perbelanjaan_lejar
+                FROM urusniaga
+                WHERE SUBSTR(TRIM(tarikh), 1, 4) = ? AND LOWER(TRIM(jenis)) LIKE '%keluar%'
+                GROUP BY bulan ORDER BY bulan ASC""",
+            conn, params=(tahun_semak,)
+        )
+        df_trend_pv = pd.read_sql_query(
+            f"""SELECT SUBSTR(TRIM(tarikh_baucar), 1, 7) AS bulan,
+                       {amt_expr} AS baucar_lulus_belum_lejar
+                FROM payment_vouchers
+                WHERE SUBSTR(TRIM(tarikh_baucar), 1, 4) = ?
+                  AND status = 'Diluluskan' AND urusniaga_id IS NULL
+                GROUP BY bulan ORDER BY bulan ASC""",
+            conn, params=(tahun_semak,)
+        )
+
         c.execute("SELECT COUNT(*) FROM payment_vouchers WHERE status = 'Menunggu Kelulusan'")
         cnt_pv_pending = c.fetchone()[0] or 0
         c.execute("SELECT COUNT(*) FROM payment_vouchers WHERE status = 'Diluluskan' AND urusniaga_id IS NULL")
@@ -1202,7 +1282,8 @@ def main_app():
         if cnt_pv_pending > 0 or cnt_pv_ready_lejar > 0 or cnt_pv_edit_req > 0:
             st.warning(
                 f"🧾 **Perhatian Baucar Bayaran:** **{cnt_pv_pending}** baucar menunggu kelulusan, "
-                f"**{cnt_pv_ready_lejar}** baucar diluluskan sedia direkod ke Lejar Urusniaga, "
+                f"**{cnt_pv_ready_lejar}** baucar diluluskan (**RM {all_pv_komitmen:,.2f}**) sedia direkod ke Lejar Urusniaga "
+                f"(masih belum ditolak daripada lejar rasmi sehingga direkod di modul **📝 Rekod & Lejar Urusniaga**), "
                 f"dan **{cnt_pv_edit_req}** permohonan kebenaran edit."
             )
 
@@ -1211,19 +1292,73 @@ def main_app():
                 f"💸 **Perhatian Tuntutan Perbelanjaan:** **{cnt_tnt_semak}** tuntutan menunggu semakan dana Bendahari, "
                 f"**{cnt_tnt_hold}** ditangguhkan (Hold dana tidak cukup), dan **{cnt_tnt_lulus}** menunggu kelulusan Pengerusi / Timbalan Pengerusi."
             )
-            
-        km1, km2, km3 = st.columns(3)
-        km1.metric("JUMLAH PENERIMAAN (MASUK)", f"RM {tot_in:,.2f}")
-        km2.metric("JUMLAH PERBELANJAAN (KELUAR)", f"RM {tot_out:,.2f}")
-        km3.metric("LEBIHAN / (KURANGAN)", f"RM {baki:,.2f}")
-        
+
+        st.markdown(f"##### 📌 Kedudukan Kewangan Tempoh `{period}`")
+        km1, km2, km3, km4 = st.columns(4)
+        km1.metric("PENERIMAAN (MASUK)", f"RM {tot_in:,.2f}")
+        km2.metric("PERBELANJAAN LEJAR (KELUAR)", f"RM {tot_out:,.2f}")
+        km3.metric(
+            "KOMITMEN BAUCAR LULUS",
+            f"RM {tot_pv_komitmen:,.2f}",
+            help="Jumlah baucar berstatus 'Diluluskan' dalam tempoh ini yang belum direkodkan ke dalam Lejar Urusniaga."
+        )
+        km4.metric(
+            "BAKI SELEPAS KOMITMEN",
+            f"RM {baki_unjuran:,.2f}",
+            delta=f"Baki Lejar: RM {baki:,.2f}"
+        )
+
+        with st.container(border=True):
+            tk1, tk2, tk3 = st.columns(3)
+            tk1.metric("💰 Baki Keseluruhan Tabung (Lejar)", f"RM {baki_tabung_lejar:,.2f}")
+            tk2.metric("🧾 Komitmen Baucar Lulus (Semua Tempoh)", f"RM {all_pv_komitmen:,.2f}")
+            tk3.metric("✅ Baki Tabung Bersih Tersedia", f"RM {baki_tabung_bersih:,.2f}")
+
         st.divider()
-        st.markdown(f"#### 📈 Graf Pecahan Perbelanjaan bagi Tempoh {period}")
-        if not df_cat.empty:
-            st.bar_chart(df_cat.set_index('kategori'))
-        else:
-            st.info("Tiada perbelanjaan direkodkan dalam tempoh ini.")
-            
+        ch_col1, ch_col2 = st.columns(2)
+
+        with ch_col1:
+            st.markdown(f"#### 📈 Pecahan Perbelanjaan ({period})")
+            if not df_cat.empty:
+                st.bar_chart(df_cat, x="kategori", y="jumlah", use_container_width=True)
+            elif not df_pv_kom_cat.empty:
+                st.info("Belum ada rekod keluar di Lejar untuk tempoh ini. Carta di bawah memaparkan pecahan **Komitmen Baucar Diluluskan** yang menunggu rekod ke Lejar:")
+                st.bar_chart(df_pv_kom_cat, x="kategori", y="jumlah", use_container_width=True)
+            else:
+                st.info("Tiada perbelanjaan atau baucar diluluskan dalam tempoh ini.")
+
+        with ch_col2:
+            st.markdown(f"#### 📊 Trend Aliran Tunai Bulanan ({tahun_semak})")
+            all_months_set = sorted(
+                set(df_trend_in['bulan'].tolist() if not df_trend_in.empty else [])
+                | set(df_trend_out['bulan'].tolist() if not df_trend_out.empty else [])
+                | set(df_trend_pv['bulan'].tolist() if not df_trend_pv.empty else [])
+            )
+            if all_months_set:
+                df_trend = pd.DataFrame({"Bulan": all_months_set})
+                if not df_trend_in.empty:
+                    df_trend = df_trend.merge(df_trend_in.rename(columns={"bulan": "Bulan", "penerimaan": "Penerimaan (Masuk)"}), on="Bulan", how="left")
+                else:
+                    df_trend["Penerimaan (Masuk)"] = 0.0
+                if not df_trend_out.empty:
+                    df_trend = df_trend.merge(df_trend_out.rename(columns={"bulan": "Bulan", "perbelanjaan_lejar": "Belanja Lejar (Keluar)"}), on="Bulan", how="left")
+                else:
+                    df_trend["Belanja Lejar (Keluar)"] = 0.0
+                if not df_trend_pv.empty:
+                    df_trend = df_trend.merge(df_trend_pv.rename(columns={"bulan": "Bulan", "baucar_lulus_belum_lejar": "Komitmen Baucar Lulus"}), on="Bulan", how="left")
+                else:
+                    df_trend["Komitmen Baucar Lulus"] = 0.0
+
+                df_trend = df_trend.fillna(0.0)
+                st.bar_chart(
+                    df_trend,
+                    x="Bulan",
+                    y=["Penerimaan (Masuk)", "Belanja Lejar (Keluar)", "Komitmen Baucar Lulus"],
+                    use_container_width=True
+                )
+            else:
+                st.info(f"Tiada data aliran tunai bagi tahun {tahun_semak}.")
+
         st.divider()
         if st.button("🖨️ Jana & Cetak Papan Pemuka (PDF / HTML)"):
             cat_rows = df_cat.values.tolist()
@@ -1252,8 +1387,8 @@ def main_app():
         body {{ font-family: 'Segoe UI', Arial, sans-serif; padding: 25px; background: #fff; color: #222; }}
         .header {{ text-align: center; border-bottom: 3px double #1E4C2B; padding-bottom: 12px; margin-bottom: 20px; }}
         .header h1 {{ margin: 0; font-size: 22px; color: #1E4C2B; text-transform: uppercase; }}
-        .cards {{ display: flex; justify-content: space-between; margin-bottom: 25px; }}
-        .card {{ width: 31%; padding: 12px; border-radius: 6px; box-sizing: border-box; text-align: center; }}
+        .cards {{ display: flex; justify-content: space-between; margin-bottom: 25px; gap: 10px; }}
+        .card {{ width: 24%; padding: 12px; border-radius: 6px; box-sizing: border-box; text-align: center; }}
         .sign {{ display: flex; justify-content: space-between; margin-top: 60px; }}
         .sign-box {{ width: 28%; text-align: center; border-top: 1px solid #000; padding-top: 5px; font-weight: bold; font-size: 13px; }}
         @media print {{ .btn {{ display: none; }} body {{ padding: 0; }} }}
@@ -1268,20 +1403,24 @@ def main_app():
     </div>
     <div class="cards">
         <div class="card" style="background:#eaf5ea; border:1px solid #274E13;">
-            <div style="font-size:12px;font-weight:bold;color:#274E13;">JUMLAH PENERIMAAN (MASUK)</div>
-            <div style="font-size:18px;font-weight:bold;color:#274E13;margin-top:5px;">RM {tot_in:,.2f}</div>
+            <div style="font-size:11px;font-weight:bold;color:#274E13;">PENERIMAAN (MASUK)</div>
+            <div style="font-size:16px;font-weight:bold;color:#274E13;margin-top:5px;">RM {tot_in:,.2f}</div>
         </div>
         <div class="card" style="background:#fdeeee; border:1px solid #990000;">
-            <div style="font-size:12px;font-weight:bold;color:#990000;">JUMLAH PERBELANJAAN (KELUAR)</div>
-            <div style="font-size:18px;font-weight:bold;color:#990000;margin-top:5px;">RM {tot_out:,.2f}</div>
+            <div style="font-size:11px;font-weight:bold;color:#990000;">PERBELANJAAN LEJAR</div>
+            <div style="font-size:16px;font-weight:bold;color:#990000;margin-top:5px;">RM {tot_out:,.2f}</div>
+        </div>
+        <div class="card" style="background:#fffbeb; border:1px solid #b45309;">
+            <div style="font-size:11px;font-weight:bold;color:#b45309;">KOMITMEN BAUCAR LULUS</div>
+            <div style="font-size:16px;font-weight:bold;color:#b45309;margin-top:5px;">RM {tot_pv_komitmen:,.2f}</div>
         </div>
         <div class="card" style="background:#eef4fd; border:1px solid #1155CC;">
-            <div style="font-size:12px;font-weight:bold;color:#1155CC;">LEBIHAN / (KURANGAN) BERSIH</div>
-            <div style="font-size:18px;font-weight:bold;color:#1155CC;margin-top:5px;">RM {baki:,.2f}</div>
+            <div style="font-size:11px;font-weight:bold;color:#1155CC;">BAKI SELEPAS KOMITMEN</div>
+            <div style="font-size:16px;font-weight:bold;color:#1155CC;margin-top:5px;">RM {baki_unjuran:,.2f}</div>
         </div>
     </div>
-    <h3 style="color:#1E4C2B;border-bottom:1px solid #ddd;padding-bottom:5px;">Pecahan Perbelanjaan Mengikut Kategori</h3>
-    {cat_bars_html if cat_rows else "<p>Tiada perbelanjaan direkodkan dalam tempoh ini.</p>"}
+    <h3 style="color:#1E4C2B;border-bottom:1px solid #ddd;padding-bottom:5px;">Pecahan Perbelanjaan Lejar Mengikut Kategori</h3>
+    {cat_bars_html if cat_rows else "<p>Tiada perbelanjaan direkodkan dalam lejar bagi tempoh ini.</p>"}
     <div class="sign">
         <div class="sign-box">Disediakan Oleh<br>(Bendahari)</div>
         <div class="sign-box">Disemak Oleh<br>(Pemeriksa Kira-Kira)</div>
@@ -1424,7 +1563,7 @@ def main_app():
                         'kategori': 'Kategori', 'butiran': 'Butiran', 'amaun': 'Amaun (RM)',
                         'dicipta_oleh': 'Disediakan Oleh', 'disahkan_oleh': 'Disahkan Oleh'
                     }).style.format({"Amaun (RM)": "RM {:,.2f}"}),
-                    use_container_width=True, hide_index=True
+                    use_container_width=True, hide_index=True, height=320
                 )
 
                 st.divider()
@@ -1795,7 +1934,11 @@ def main_app():
 
         with tnt_tab1:
             _, _, baki_tabung_semasa = get_baki_dana_semasa()
-            st.metric("💰 Baki Dana Tabung Surau Semasa (Berdasarkan Lejar)", f"RM {baki_tabung_semasa:,.2f}")
+            st.metric(
+                "💰 Baki Dana Tabung Bersih Tersedia (Selepas Tolak Komitmen Baucar Lulus)",
+                f"RM {baki_tabung_semasa:,.2f}",
+                help="Baki lejar semasa selepas menolak semua Baucar Bayaran (PV) berstatus Diluluskan yang belum direkod ke lejar."
+            )
 
             tf_col1, tf_col2 = st.columns([1.4, 2])
             tnt_status_opts = [
@@ -1858,7 +2001,7 @@ def main_app():
                         'disemak_oleh': 'Semakan Bendahari',
                         'disahkan_oleh': 'Kelulusan Akhir'
                     }).style.format({"Amaun (RM)": "RM {:,.2f}"}),
-                    use_container_width=True, hide_index=True
+                    use_container_width=True, hide_index=True, height=320
                 )
 
                 st.divider()
@@ -2646,7 +2789,7 @@ def main_app():
             df_all_show['no_baucar'] = df_all_show['no_baucar'].fillna("-")
             st.dataframe(
                 df_all_show.style.format({"amaun": "RM {:,.2f}"}),
-                use_container_width=True, hide_index=True
+                use_container_width=True, hide_index=True, height=380
             )
             
             st.markdown("##### 🛠️ Tindakan ke atas Rekod:")
@@ -2908,7 +3051,7 @@ def main_app():
                             
         st.markdown("#### Senarai Kategori Sedia Ada")
         df_kats = pd.read_sql_query("SELECT id, jenis, nama FROM kategori ORDER BY jenis DESC, nama ASC", conn)
-        st.dataframe(df_kats, use_container_width=True, hide_index=True)
+        st.dataframe(df_kats, use_container_width=True, hide_index=True, height=340)
         
         col_k1, col_k2 = st.columns([1, 3])
         if col_k1.button("🖨️ Cetak Senarai Kategori"):
@@ -2965,7 +3108,7 @@ def main_app():
         conn = get_db_connection()
         df_audit = pd.read_sql_query("SELECT id, tarikh_masa, pengguna, tindakan, butiran FROM audit_log ORDER BY id DESC LIMIT 500", conn)
         conn.close()
-        st.dataframe(df_audit, use_container_width=True, hide_index=True)
+        st.dataframe(df_audit, use_container_width=True, hide_index=True, height=420)
 
     # ---------------------------------------------------------------------
     # 8. PENTADBIRAN SISTEM (ADMIN ONLY)
@@ -2988,7 +3131,7 @@ def main_app():
             st.markdown("##### Senarai Pengguna & Status Keahlian")
             df_u = pd.read_sql_query("SELECT id, username, nama_penuh, no_telefon, peranan, status FROM users ORDER BY id ASC", conn)
             df_u['Status Keahlian'] = df_u['status'].apply(lambda s: "🟢 Aktif" if s == "Aktif" else "🔴 Tidak Aktif")
-            st.dataframe(df_u[['id', 'username', 'nama_penuh', 'no_telefon', 'peranan', 'Status Keahlian']], use_container_width=True, hide_index=True)
+            st.dataframe(df_u[['id', 'username', 'nama_penuh', 'no_telefon', 'peranan', 'Status Keahlian']], use_container_width=True, hide_index=True, height=280)
             
             col_pu1, col_pu2 = st.columns([1, 3])
             if col_pu1.button("🖨️ Cetak Senarai Pengguna"):
@@ -3091,7 +3234,7 @@ def main_app():
                     df_u_pwd.rename(columns={
                         'id': 'ID', 'username': 'Username', 'nama_penuh': 'Nama Penuh', 'peranan': 'Jawatan', 'status': 'Status'
                     }),
-                    use_container_width=True, hide_index=True
+                    use_container_width=True, hide_index=True, height=260
                 )
                 
                 u_pwd_map = {f"ID #{r['id']} - {r['username']} ({r['nama_penuh']} | {r['peranan']})": r for _, r in df_u_pwd.iterrows()}
@@ -3123,7 +3266,7 @@ def main_app():
             st.markdown("##### Pengurusan Jawatan & Bidang Kuasa Dinamik")
             df_j = pd.read_sql_query("SELECT id, nama_jawatan, boleh_ubah_data, keterangan FROM jawatan ORDER BY id ASC", conn)
             df_j['Kuasa Akses'] = df_j['boleh_ubah_data'].map({1: 'Boleh Ubah & Rekod Data', 0: 'Paparan Sahaja / Pengesah'})
-            st.dataframe(df_j[['id', 'nama_jawatan', 'Kuasa Akses', 'keterangan']], use_container_width=True, hide_index=True)
+            st.dataframe(df_j[['id', 'nama_jawatan', 'Kuasa Akses', 'keterangan']], use_container_width=True, hide_index=True, height=260)
             
             with st.expander("➕ Tambah Jawatan Baharu"):
                 with st.form("form_add_jawatan", clear_on_submit=True):
@@ -3182,7 +3325,7 @@ def main_app():
         with adm_t3:
             st.markdown("##### Kawalan Penutupan Tahun Kewangan")
             df_thn = pd.read_sql_query("SELECT tahun, status, ditutup_oleh, ditutup_pada FROM tahun_kewangan ORDER BY tahun DESC", conn)
-            st.dataframe(df_thn, use_container_width=True, hide_index=True)
+            st.dataframe(df_thn, use_container_width=True, hide_index=True, height=220)
             
             ct1, ct2 = st.columns(2)
             thn_pilih = ct1.selectbox("Pilih Tahun", df_thn['tahun'].tolist() if not df_thn.empty else [datetime.now().strftime("%Y")])
