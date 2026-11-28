@@ -110,7 +110,7 @@ def init_db():
                 (u_name.strip(), hash_password(u_pass), u_full, u_tel, u_role, u_stat)
             )
     conn.commit()
-    conn.close()
+
             
     # 3. Settings Table
     c.execute("""CREATE TABLE IF NOT EXISTS tetapan (
