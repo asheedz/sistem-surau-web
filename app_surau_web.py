@@ -2026,7 +2026,8 @@ def main_app():
                 st.rerun()
 
         with tnt_tab1:
-            _, _, baki_tabung_semasa = get_baki_dana_semasa()
+            ringkasan_dana = dapatkan_ringkasan_kewangan(conn, mod="keseluruhan")
+            baki_tabung_semasa = ringkasan_dana["baki_bersih_tersedia"]
             st.metric(
                 "💰 Baki Dana Tabung Bersih Tersedia (Selepas Tolak Komitmen Baucar Lulus)",
                 f"RM {baki_tabung_semasa:,.2f}",
