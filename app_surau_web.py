@@ -354,14 +354,21 @@ def dapatkan_ringkasan_kewangan(conn, mod="keseluruhan", tahun=None, bulan_tahun
         where_sebelum = None
         params_sebelum = ()
 
-    # 2. Baki Bawa Ke Hadapan (Opening Balance) untuk mod bulanan / tahunan
+   # 2. Baki Bawa Ke Hadapan (Opening Balance) untuk mod bulanan / tahunan -modified 1/12/2026
     baki_bawa_hadapan = 0.0
     if where_sebelum:
-        c.execute(f"SELECT {amt_sql} FROM urusniaga {where_sebelum} AND jenis = 'Masuk'", params_sebelum)
-        prev_in = c.fetchone()[0]
-        c.execute(f"SELECT {amt_sql} FROM urusniaga {where_sebelum} AND jenis = 'Keluar'", params_sebelum)
-        prev_out = c.fetchone()[0]
+        c.execute(f"SELECT {amt_sql} FROM urusniaga {where_sebelum} AND LOWER(TRIM(jenis)) LIKE '%masuk%'", params_sebelum)
+        prev_in = float(c.fetchone()[0] or 0.0)
+        c.execute(f"SELECT {amt_sql} FROM urusniaga {where_sebelum} AND LOWER(TRIM(jenis)) LIKE '%keluar%'", params_sebelum)
+        prev_out = float(c.fetchone()[0] or 0.0)
         baki_bawa_hadapan = prev_in - prev_out
+
+    # 3. Penerimaan & Perbelanjaan Lejar dalam tempoh dipilih
+    c.execute(f"SELECT {amt_sql} FROM urusniaga {where_lejar} AND LOWER(TRIM(jenis)) LIKE '%masuk%'", params_lejar)
+    jumlah_masuk = float(c.fetchone()[0] or 0.0)
+
+    c.execute(f"SELECT {amt_sql} FROM urusniaga {where_lejar} AND LOWER(TRIM(jenis)) LIKE '%keluar%'", params_lejar)
+    jumlah_keluar = float(c.fetchone()[0] or 0.0)
 
     # 3. Penerimaan & Perbelanjaan Lejar dalam tempoh dipilih
     c.execute(f"SELECT {amt_sql} FROM urusniaga {where_lejar} AND jenis = 'Masuk'", params_lejar)
