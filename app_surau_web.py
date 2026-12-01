@@ -335,9 +335,9 @@ def dapatkan_ringkasan_kewangan(conn, mod="keseluruhan", tahun=None, bulan_tahun
     - mod='tahunan': Berdasarkan tahun ('YYYY')
     """
     c = conn.cursor()
-    amt_sql = "COALESCE(SUM(CAST(REPLACE(COALESCE(amaun, 0), ',', '') AS REAL)), 0)"
+    amt_sql = "COALESCE(SUM(CAST(REPLACE(TRIM(CAST(amaun AS TEXT)), ',', '') AS REAL)), 0.0)"
 
-    # 1. Penapis tempoh lejar (guna bulan_tahun jika ada, fallback ke SUBSTR(tarikh, 1, 7))
+    # 1. Penapis tempoh lejar
     if mod == "bulanan" and bulan_tahun:
         where_lejar = "WHERE COALESCE(NULLIF(TRIM(bulan_tahun), ''), SUBSTR(TRIM(tarikh), 1, 7)) = ?"
         params_lejar = (bulan_tahun,)
@@ -354,7 +354,7 @@ def dapatkan_ringkasan_kewangan(conn, mod="keseluruhan", tahun=None, bulan_tahun
         where_sebelum = None
         params_sebelum = ()
 
-   # 2. Baki Bawa Ke Hadapan (Opening Balance) untuk mod bulanan / tahunan -modified 1/12/2026
+    # 2. Baki Bawa Ke Hadapan (Opening Balance)
     baki_bawa_hadapan = 0.0
     if where_sebelum:
         c.execute(f"SELECT {amt_sql} FROM urusniaga {where_sebelum} AND LOWER(TRIM(jenis)) LIKE '%masuk%'", params_sebelum)
@@ -369,13 +369,6 @@ def dapatkan_ringkasan_kewangan(conn, mod="keseluruhan", tahun=None, bulan_tahun
 
     c.execute(f"SELECT {amt_sql} FROM urusniaga {where_lejar} AND LOWER(TRIM(jenis)) LIKE '%keluar%'", params_lejar)
     jumlah_keluar = float(c.fetchone()[0] or 0.0)
-
-    # 3. Penerimaan & Perbelanjaan Lejar dalam tempoh dipilih
-    c.execute(f"SELECT {amt_sql} FROM urusniaga {where_lejar} AND jenis = 'Masuk'", params_lejar)
-    jumlah_masuk = c.fetchone()[0]
-
-    c.execute(f"SELECT {amt_sql} FROM urusniaga {where_lejar} AND jenis = 'Keluar'", params_lejar)
-    jumlah_keluar = c.fetchone()[0]
 
     baki_lejar_tempoh = jumlah_masuk - jumlah_keluar
     baki_lejar_terkumpul = baki_bawa_hadapan + baki_lejar_tempoh
@@ -398,32 +391,30 @@ def dapatkan_ringkasan_kewangan(conn, mod="keseluruhan", tahun=None, bulan_tahun
             SELECT {amt_sql} FROM payment_vouchers
             WHERE status = 'Diluluskan' AND urusniaga_id IS NULL
         """)
-    komitmen_pv = c.fetchone()[0]
+    komitmen_pv = float(c.fetchone()[0] or 0.0)
 
     # 5. Komitmen Tuntutan berstatus 'Diluluskan' yang belum dijana PV / belum masuk lejar
-    # Semak sama ada kolum pv_id wujud dalam jadual tuntutan
-    c.execute("PRAGMA table_info(tuntutan)")
-    cols_tuntutan = [row[1] for row in c.fetchall()]
-    tapis_belum_pv = "AND pv_id IS NULL" if "pv_id" in cols_tuntutan else ""
-
     if mod == "bulanan" and bulan_tahun:
         c.execute(f"""
             SELECT {amt_sql} FROM tuntutan
-            WHERE status = 'Diluluskan' {tapis_belum_pv}
+            WHERE status = 'Diluluskan' AND urusniaga_id IS NULL
+              AND (no_baucar_pv IS NULL OR TRIM(no_baucar_pv) = '')
               AND SUBSTR(TRIM(tarikh_tuntutan), 1, 7) = ?
         """, (bulan_tahun,))
     elif mod == "tahunan" and tahun:
         c.execute(f"""
             SELECT {amt_sql} FROM tuntutan
-            WHERE status = 'Diluluskan' {tapis_belum_pv}
+            WHERE status = 'Diluluskan' AND urusniaga_id IS NULL
+              AND (no_baucar_pv IS NULL OR TRIM(no_baucar_pv) = '')
               AND SUBSTR(TRIM(tarikh_tuntutan), 1, 4) = ?
         """, (str(tahun),))
     else:
         c.execute(f"""
             SELECT {amt_sql} FROM tuntutan
-            WHERE status = 'Diluluskan' {tapis_belum_pv}
+            WHERE status = 'Diluluskan' AND urusniaga_id IS NULL
+              AND (no_baucar_pv IS NULL OR TRIM(no_baucar_pv) = '')
         """)
-    komitmen_tuntutan = c.fetchone()[0]
+    komitmen_tuntutan = float(c.fetchone()[0] or 0.0)
 
     jumlah_komitmen = komitmen_pv + komitmen_tuntutan
     baki_bersih_tersedia = baki_lejar_terkumpul - jumlah_komitmen
