@@ -35,6 +35,234 @@ os.makedirs(UPLOAD_DIR_TUNTUTAN, exist_ok=True)
 # FUNGSI MASA TEMPATAN (MALAYSIA UTC+8), CRYPTOGRAPHY & DATABASE
 # =========================================================================
 def masa_sekarang():
+    NAMA_BULAN_HIJRAH_MY = {
+    1: "Muharam", 2: "Safar", 3: "Rabiulawal", 4: "Rabiulakhir",
+    5: "Jamadilawal", 6: "Jamadilakhir", 7: "Rejab", 8: "Syaaban",
+    9: "Ramadan", 10: "Syawal", 11: "Zulkaedah", 12: "Zulhijjah",
+}
+
+def tukar_masihi_ke_hijrah(tarikh_obj, anjakan_hari=0):
+    if tarikh_obj is None:
+        return None
+    if isinstance(tarikh_obj, str):
+        try:
+            tarikh_obj = datetime.strptime(tarikh_obj.strip()[:10], "%Y-%m-%d").date()
+        except Exception:
+            return None
+    elif isinstance(tarikh_obj, datetime):
+        tarikh_obj = tarikh_obj.date()
+
+    d_laras = tarikh_obj + timedelta(days=int(anjakan_hari or 0))
+    try:
+        from hijridate import Gregorian
+        h = Gregorian(d_laras.year, d_laras.month, d_laras.day).to_hijri()
+        return int(h.year), int(h.month), int(h.day), NAMA_BULAN_HIJRAH_MY.get(int(h.month), str(h.month))
+    except Exception:
+        jd = d_laras.toordinal() + 1721425
+        l_val = jd - 1948440 + 10632
+        n_val = (l_val - 1) // 10631
+        l_val = l_val - 10631 * n_val + 354
+        j_val = ((10985 - l_val) // 5316) * ((50 * l_val) // 17719) + (l_val // 5670) * ((43 * l_val) // 15238)
+        l_val = l_val - ((30 - j_val) // 15) * ((17719 * j_val) // 50) - (j_val // 16) * ((15238 * j_val) // 43) + 29
+        bh = int((24 * l_val) // 709)
+        hh = int(l_val - ((709 * bh) // 24))
+        th = int(30 * n_val + j_val - 30)
+        return th, bh, hh, NAMA_BULAN_HIJRAH_MY.get(bh, str(bh))
+
+def format_tarikh_dwikalendar(tarikh_obj, anjakan_hari=0):
+    if not tarikh_obj:
+        return "-"
+    if isinstance(tarikh_obj, str):
+        s_str = tarikh_obj.strip()[:10]
+        try:
+            d_obj = datetime.strptime(s_str, "%Y-%m-%d").date()
+        except Exception:
+            return tarikh_obj
+    elif isinstance(tarikh_obj, datetime):
+        d_obj = tarikh_obj.date()
+        s_str = d_obj.strftime("%Y-%m-%d")
+    else:
+        d_obj = tarikh_obj
+        s_str = d_obj.strftime("%Y-%m-%d")
+
+    info_h = tukar_masihi_ke_hijrah(d_obj, anjakan_hari=anjakan_hari)
+    if not info_h:
+        return s_str
+    th, _, hh, nama_bh = info_h
+    return f"{s_str} ({hh:02d} {nama_bh} {th}H)"
+
+def _senarai_tarikh_bulan(tahun_int, bulan_int):
+    _, bil_hari = calendar.monthrange(int(tahun_int), int(bulan_int))
+    return [f"{int(tahun_int):04d}-{int(bulan_int):02d}-{hari:02d}" for hari in range(1, bil_hari + 1)]
+
+def init_db_imam_bilal():
+    conn = get_db_connection()
+    c = conn.cursor()
+
+    c.execute("""CREATE TABLE IF NOT EXISTS waktu_solat_tetapan (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        kod_waktu TEXT UNIQUE NOT NULL,
+        nama_waktu TEXT NOT NULL,
+        kadar_lalai_rm REAL NOT NULL DEFAULT 0.0,
+        hanya_ramadhan INTEGER NOT NULL DEFAULT 0,
+        urutan INTEGER NOT NULL DEFAULT 1,
+        aktif INTEGER NOT NULL DEFAULT 1
+    )""")
+
+    default_waktu = [
+        ("SUBUH", "Solat Subuh", 20.0, 0, 1, 1),
+        ("ZOHOR", "Solat Zohor", 15.0, 0, 2, 1),
+        ("ASAR", "Solat Asar", 15.0, 0, 3, 1),
+        ("MAGHRIB", "Solat Maghrib", 20.0, 0, 4, 1),
+        ("ISYAK", "Solat Isyak", 20.0, 0, 5, 1),
+        ("JUMAAT", "Solat Jumaat", 50.0, 0, 6, 1),
+        ("TARAWIH", "Solat Tarawih (Ramadhan)", 30.0, 1, 7, 1),
+        ("BILAL_TARAWIH", "Tugas Bilal Tarawih (Ramadhan)", 20.0, 1, 8, 1),
+    ]
+    for kod, nama, kadar, ramadhan_flag, urt, akt in default_waktu:
+        c.execute("""INSERT OR IGNORE INTO waktu_solat_tetapan
+                     (kod_waktu, nama_waktu, kadar_lalai_rm, hanya_ramadhan, urutan, aktif)
+                     VALUES (?, ?, ?, ?, ?, ?)""", (kod, nama, kadar, ramadhan_flag, urt, akt))
+
+    c.execute("""CREATE TABLE IF NOT EXISTS imam_profil (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        nama_imam TEXT NOT NULL,
+        peranan_utama TEXT NOT NULL DEFAULT 'Imam',
+        no_telefon TEXT,
+        nama_bank TEXT,
+        no_akaun_bank TEXT,
+        catatan TEXT,
+        aktif INTEGER NOT NULL DEFAULT 1,
+        dicipta_pada TEXT
+    )""")
+
+    c.execute("""CREATE TABLE IF NOT EXISTS imam_penugasan_kadar (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        imam_id INTEGER NOT NULL,
+        waktu_solat_id INTEGER NOT NULL,
+        dibenarkan INTEGER NOT NULL DEFAULT 1,
+        kadar_rm REAL NOT NULL DEFAULT 0.0,
+        dikemaskini_pada TEXT,
+        UNIQUE(imam_id, waktu_solat_id),
+        FOREIGN KEY(imam_id) REFERENCES imam_profil(id),
+        FOREIGN KEY(waktu_solat_id) REFERENCES waktu_solat_tetapan(id)
+    )""")
+
+    c.execute("""CREATE TABLE IF NOT EXISTS rekod_kehadiran_imam (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        tahun INTEGER NOT NULL,
+        bulan INTEGER NOT NULL,
+        tarikh_solat TEXT NOT NULL,
+        imam_id INTEGER NOT NULL,
+        waktu_solat_id INTEGER NOT NULL,
+        hadir INTEGER NOT NULL DEFAULT 0,
+        kadar_digunakan REAL NOT NULL DEFAULT 0.0,
+        jumlah_rm REAL NOT NULL DEFAULT 0.0,
+        status_kiraan TEXT NOT NULL DEFAULT 'Draf',
+        no_baucar_pv TEXT,
+        dikemaskini_oleh TEXT,
+        dikemaskini_pada TEXT,
+        UNIQUE(tarikh_solat, imam_id, waktu_solat_id),
+        FOREIGN KEY(imam_id) REFERENCES imam_profil(id),
+        FOREIGN KEY(waktu_solat_id) REFERENCES waktu_solat_tetapan(id)
+    )""")
+
+    conn.commit()
+    conn.close()
+
+def sync_penugasan_imam(conn, imam_id):
+    c = conn.cursor()
+    c.execute("SELECT id, kadar_lalai_rm FROM waktu_solat_tetapan")
+    senarai_waktu = c.fetchall()
+    kini = masa_sekarang().strftime("%Y-%m-%d %H:%M:%S")
+    for ws_id, kadar_lalai in senarai_waktu:
+        c.execute("""INSERT OR IGNORE INTO imam_penugasan_kadar
+                     (imam_id, waktu_solat_id, dibenarkan, kadar_rm, dikemaskini_pada)
+                     VALUES (?, ?, 0, ?, ?)""", (imam_id, ws_id, float(kadar_lalai or 0.0), kini))
+    conn.commit()
+
+def jana_pv_individu_imam_bilal(conn, tahun_int, bulan_int, imam_id, pengguna_nama):
+    c = conn.cursor()
+    if get_tahun_status(str(tahun_int)) == "Tutup":
+        return False, f"Tahun kewangan {tahun_int} telah DITUTUP. Baucar PV tidak dapat dijana.", None
+
+    c.execute("SELECT nama_imam, peranan_utama, nama_bank, no_akaun_bank FROM imam_profil WHERE id = ?", (int(imam_id),))
+    prof = c.fetchone()
+    if not prof:
+        return False, "Profil Imam / Bilal tidak dijumpai.", None
+
+    nama_imam, peranan_utama, nama_bank, no_akaun_bank = prof
+
+    c.execute("""SELECT r.id, w.nama_waktu, r.hadir, r.kadar_digunakan, r.jumlah_rm
+               FROM rekod_kehadiran_imam r
+               JOIN waktu_solat_tetapan w ON r.waktu_solat_id = w.id
+               WHERE r.tahun = ? AND r.bulan = ? AND r.imam_id = ?
+                 AND COALESCE(r.hadir, 0) = 1
+                 AND COALESCE(r.status_kiraan, 'Draf') != 'Dijana PV'
+                 AND (r.no_baucar_pv IS NULL OR TRIM(r.no_baucar_pv) = '')
+               ORDER BY w.urutan ASC, r.tarikh_solat ASC""", (int(tahun_int), int(bulan_int), int(imam_id)))
+    baris_hadir = c.fetchall()
+    if not baris_hadir:
+        return False, f"Tiada rekod kehadiran baharu (belum dijana PV) bagi {nama_imam} pada {int(tahun_int):04d}-{int(bulan_int):02d}.", None
+
+    jumlah_pv = 0.0
+    kiraan_waktu = {}
+    id_baris_list = []
+
+    for r_id, nama_ws, hdr, kdr_dig, jml_rm in baris_hadir:
+        id_baris_list.append(int(r_id))
+        amt_baris = float(jml_rm if jml_rm is not None else (float(kdr_dig or 0.0) if int(hdr or 0) == 1 else 0.0))
+        jumlah_pv += amt_baris
+        kiraan_waktu[nama_ws] = kiraan_waktu.get(nama_ws, 0) + 1
+
+    jumlah_pv = round(jumlah_pv, 2)
+    if jumlah_pv <= 0:
+        return False, f"Jumlah elaun bagi {nama_imam} adalah RM 0.00.", None
+
+    pecahan_teks = ", ".join([f"{ws}: {bil}x" for ws, bil in kiraan_waktu.items()])
+    tempoh_label = f"{int(tahun_int):04d}-{int(bulan_int):02d}"
+    info_bank = f" | Akaun: {nama_bank or '-'} {no_akaun_bank or ''}".strip()
+    butiran_pv = f"Elaun {peranan_utama} ({tempoh_label}) - {pecahan_teks}{info_bank}"
+    no_rujukan_pv = f"ELAUN-{tempoh_label}-IM{int(imam_id):03d}"
+
+    tarikh_baucar_str = masa_sekarang().strftime("%Y-%m-%d")
+    kini_str = masa_sekarang().strftime("%Y-%m-%d %H:%M:%S")
+    thn_baucar = masa_sekarang().strftime("%Y")
+    no_pv_baru = jana_no_baucar_seterusnya(thn_baucar)
+
+    inserted_pv = False
+    for _ in range(5):
+        try:
+            c.execute("""INSERT INTO payment_vouchers
+                       (no_baucar, tarikh_baucar, nama_penerima, no_rujukan, kategori,
+                        butiran, amaun, kaedah_bayaran, status, dicipta_oleh, dicipta_pada)
+                       VALUES (?, ?, ?, ?, 'Saguhati Imam / Bilal / Siak', ?, ?, 'Pindahan Bank (Online)', 'Menunggu Kelulusan', ?, ?)""",
+                      (no_pv_baru, tarikh_baucar_str, nama_imam.strip(), no_rujukan_pv,
+                       butiran_pv, jumlah_pv, pengguna_nama, kini_str))
+            inserted_pv = True
+            break
+        except sqlite3.IntegrityError:
+            prefix = f"PV-{thn_baucar}-"
+            try:
+                seq_next = int(no_pv_baru.replace(prefix, "")) + 1
+            except ValueError:
+                seq_next = 1
+            no_pv_baru = f"{prefix}{seq_next:04d}"
+
+    if not inserted_pv:
+        return False, "Gagal menjana nombor siri Baucar Bayaran (PV) unik.", None
+
+    placeholders = ",".join(["?"] * len(id_baris_list))
+    c.execute(f"""UPDATE rekod_kehadiran_imam
+                SET status_kiraan = 'Dijana PV',
+                    no_baucar_pv = ?,
+                    dikemaskini_oleh = ?,
+                    dikemaskini_pada = ?
+                WHERE id IN ({placeholders})""", [no_pv_baru, pengguna_nama, kini_str] + id_baris_list)
+    conn.commit()
+
+    log_audit(pengguna_nama, "JANA PV ELAUN IMAM/BILAL", f"{no_pv_baru} | {nama_imam} ({tempoh_label}) | RM{jumlah_pv:,.2f} | {pecahan_teks}")
+    return True, f"✅ Baucar Bayaran individu **{no_pv_baru}** (RM {jumlah_pv:,.2f}) berjaya dijana untuk **{nama_imam}**!", no_pv_baru
     """Mengembalikan tarikh dan masa semasa mengikut waktu tempatan Malaysia (Asia/Kuala Lumpur utc+8)."""
     return datetime.now(ZONA_MASA_MY)
 
