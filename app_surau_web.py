@@ -2958,3 +2958,785 @@ def main_app():
                             else:
                                 c.execute("""UPDATE urusniaga SET tarikh=?, bulan_tahun=?, jenis=?, kategori=?, butiran=?, amaun=?,
                                              dikemaskini_oleh=?, dikemaskini_pada=? WHERE id = ?""",
+                                          (e_tarikh.strftime("%Y-%m-%d"), bln_e, e_jenis, e_kat, e_butiran.strip(), e_amaun,
+                                           user['nama_penuh'], masa_sekarang().strftime("%Y-%m-%d %H:%M:%S"), trx_id))
+                                conn.commit()
+                                log_audit(user["nama_penuh"], "KEMASKINI TRANSAKSI", f"ID #{trx_id} dikemaskini: RM{e_amaun:,.2f}")
+                                st.session_state['edit_trx_id'] = None
+                                st.success("Transaksi berjaya dikemaskini!")
+                                st.rerun()
+                        if ce_btn2.button("❌ Batal / Cancel", key=f"btn_cancel_edit_{trx_id}", use_container_width=True):
+                            st.session_state['edit_trx_id'] = None
+                            st.rerun()
+
+        if st.session_state['delete_trx_id'] is not None:
+            del_id = st.session_state['delete_trx_id']
+            c = conn.cursor()
+            c.execute("SELECT tarikh, jenis, kategori, butiran, amaun, no_baucar FROM urusniaga WHERE id = ?", (del_id,))
+            d_row = c.fetchone()
+            if d_row:
+                st.error(f"⚠️ PENGESAHAN PEMADAMAN: Transaksi #{del_id} | {d_row[0]} | {d_row[1]} | RM{d_row[4]:,.2f} ({d_row[3]})")
+                if d_row[5]:
+                    st.info(f"ℹ️ Nota: Rekod ini berpaut pada Baucar **{d_row[5]}**. Jika dipadam, status baucar akan dikembalikan kepada **'Diluluskan'**.")
+                st.caption("Tindakan ini adalah KEKAL. Sila taip perkataan **PADAM** di bawah untuk mengesahkan pemadaman:")
+                with st.container(border=True):
+                    confirm_txt = st.text_input("Taip 'PADAM' untuk mengesahkan:", key="confirm_padam_box")
+                    cd_b1, cd_b2 = st.columns(2)
+                    if cd_b1.button("🗑️ Sahkan & Padam Rekod", type="primary", use_container_width=True):
+                        if confirm_txt.strip().upper() == "PADAM":
+                            thn_d = d_row[0][:4]
+                            if get_tahun_status(thn_d) == 'Tutup' and not user['is_admin']:
+                                st.error(f"Tahun {thn_d} telah ditutup. Tidak boleh dipadam.")
+                            else:
+                                c.execute("DELETE FROM urusniaga WHERE id = ?", (del_id,))
+                                if d_row[5]:
+                                    c.execute("UPDATE payment_vouchers SET status = 'Diluluskan', urusniaga_id = NULL WHERE no_baucar = ?", (d_row[5],))
+                                conn.commit()
+                                log_audit(user["nama_penuh"], "PADAM TRANSAKSI", f"ID #{del_id} dipadamkan: {d_row[3]} (RM{d_row[4]:,.2f})" + (f" | Baucar {d_row[5]} dikembalikan ke status Diluluskan" if d_row[5] else ""))
+                                st.session_state['delete_trx_id'] = None
+                                st.success(f"Rekod #{del_id} berjaya dipadam!")
+                                st.rerun()
+                        else:
+                            st.error("Perkataan tidak sepadan! Pemadaman dibatalkan.")
+                    if cd_b2.button("❌ Batal / Cancel", use_container_width=True):
+                        st.session_state['delete_trx_id'] = None
+                        st.rerun()
+
+        if st.session_state['view_voucher_id'] is not None:
+            pv_id = st.session_state['view_voucher_id']
+            c = conn.cursor()
+            c.execute("SELECT id, tarikh, jenis, kategori, butiran, amaun, no_baucar, dicipta_oleh, dicipta_pada FROM urusniaga WHERE id = ?", (pv_id,))
+            pv_row = c.fetchone()
+            if pv_row:
+                no_pv_papar = pv_row[6] if pv_row[6] else f"PV-TRX-{pv_id:04d}"
+                pv_trx_dict = None
+                if pv_row[6]:
+                    c.execute("""SELECT no_baucar, tarikh_baucar, nama_penerima, no_rujukan, kategori, butiran, amaun,
+                                        kaedah_bayaran, status, dicipta_oleh, dicipta_pada, disahkan_oleh, jawatan_pengesah,
+                                        disahkan_pada, catatan_pengesah, sebab_mohon_edit, kebenaran_edit_oleh, kebenaran_edit_pada
+                                 FROM payment_vouchers WHERE no_baucar = ?""", (pv_row[6],))
+                    pv_real = c.fetchone()
+                    if pv_real:
+                        pv_trx_dict = {
+                            "no_baucar": pv_real[0], "tarikh_baucar": pv_real[1], "nama_penerima": pv_real[2],
+                            "no_rujukan": pv_real[3], "kategori": pv_real[4], "butiran": pv_real[5],
+                            "amaun": float(pv_real[6]), "kaedah_bayaran": pv_real[7], "status": pv_real[8],
+                            "dicipta_oleh": pv_real[9], "dicipta_pada": pv_real[10], "disahkan_oleh": pv_real[11],
+                            "jawatan_pengesah": pv_real[12], "disahkan_pada": pv_real[13], "catatan_pengesah": pv_real[14],
+                            "sebab_mohon_edit": pv_real[15], "kebenaran_edit_oleh": pv_real[16], "kebenaran_edit_pada": pv_real[17]
+                        }
+
+                if not pv_trx_dict:
+                    pv_trx_dict = {
+                        "no_baucar": no_pv_papar, "tarikh_baucar": pv_row[1], "nama_penerima": "Seperti dalam butiran",
+                        "no_rujukan": "-", "kategori": pv_row[3], "butiran": pv_row[4], "amaun": float(pv_row[5]),
+                        "kaedah_bayaran": "Tunai / Bank", "status": "Direkod ke Lejar", "dicipta_oleh": pv_row[7],
+                        "dicipta_pada": pv_row[8], "disahkan_oleh": None, "jawatan_pengesah": "", "disahkan_pada": "",
+                        "catatan_pengesah": "", "kebenaran_edit_oleh": None
+                    }
+
+                st.info(f"📄 Baucar Bayaran {pv_trx_dict['no_baucar']}")
+                pdf_trx_bytes = generate_pv_pdf_bytes(pv_trx_dict, nama_surau, alamat_surau)
+                st.download_button(
+                    label=f"📥 Muat Turun PDF ({pv_trx_dict['no_baucar']}.pdf)", data=pdf_trx_bytes,
+                    file_name=f"{pv_trx_dict['no_baucar']}.pdf", mime="application/pdf", type="primary"
+                )
+                html_pv = build_pv_html(pv_trx_dict, nama_surau, alamat_surau)
+                show_printable_html(html_pv, f"Baucar_Bayaran_{pv_trx_dict['no_baucar']}.html", "🖨️ Buka & Cetak Baucar Bayaran")
+                if st.button("❌ Tutup Paparan Baucar", type="secondary"):
+                    st.session_state['view_voucher_id'] = None
+                    st.rerun()
+
+        st.markdown("---")
+        flt1, flt2 = st.columns([1, 2])
+
+        df_months_l = pd.read_sql_query("SELECT DISTINCT bulan_tahun FROM urusniaga ORDER BY bulan_tahun DESC", conn)
+        opt_bln = ["Semua Bulan"] + df_months_l['bulan_tahun'].tolist() if not df_months_l.empty else ["Semua Bulan"]
+        pilih_bln = flt1.selectbox("Tapis Mengikut Bulan", opt_bln)
+        carian_txt = flt2.text_input("Cari Keterangan / Kategori / No. Baucar", placeholder="Taip kata kunci carian...")
+
+        query_sql = "SELECT id, tarikh, bulan_tahun, no_baucar, jenis, kategori, butiran, amaun FROM urusniaga WHERE 1=1"
+        q_params = []
+        if pilih_bln != "Semua Bulan":
+            query_sql += " AND bulan_tahun = ?"
+            q_params.append(pilih_bln)
+        if carian_txt.strip():
+            query_sql += " AND (LOWER(butiran) LIKE ? OR LOWER(kategori) LIKE ? OR LOWER(COALESCE(no_baucar, '')) LIKE ?)"
+            q_params.append(f"%{carian_txt.strip().lower()}%")
+            q_params.append(f"%{carian_txt.strip().lower()}%")
+            q_params.append(f"%{carian_txt.strip().lower()}%")
+
+        query_sql += " ORDER BY tarikh DESC, id DESC"
+        df_all = pd.read_sql_query(query_sql, conn, params=q_params)
+
+        if not df_all.empty:
+            df_all_show = df_all.copy()
+            df_all_show['Tarikh Dwikalendar'] = df_all_show['tarikh'].apply(format_tarikh_dwikalendar)
+            df_all_show['no_baucar'] = df_all_show['no_baucar'].fillna("-")
+            st.dataframe(
+                df_all_show[['id', 'Tarikh Dwikalendar', 'bulan_tahun', 'no_baucar', 'jenis', 'kategori', 'butiran', 'amaun']].rename(columns={
+                    'Tarikh Dwikalendar': 'tarikh'
+                }).style.format({"amaun": "RM {:,.2f}"}),
+                use_container_width=True, hide_index=True, height=380
+            )
+
+            st.markdown("##### 🛠️ Tindakan ke atas Rekod:")
+            act_col1, act_col2, act_col3 = st.columns([1.5, 1, 1])
+            selected_id = act_col1.selectbox("Pilih No. ID Transaksi:", df_all['id'].tolist(), key="sel_trx_id")
+
+            sel_row = df_all[df_all['id'] == selected_id].iloc[0]
+            is_keluar = "Keluar" in sel_row['jenis']
+
+            if act_col2.button("📄 Papar & Cetak Baucar", disabled=not is_keluar, use_container_width=True):
+                st.session_state['view_voucher_id'] = selected_id
+                st.rerun()
+
+            if user['can_modify']:
+                b_edit, b_del = act_col3.columns(2)
+                if b_edit.button("✏️ Edit", use_container_width=True):
+                    st.session_state['edit_trx_id'] = selected_id
+                    st.rerun()
+                if b_del.button("🗑️ Padam", use_container_width=True):
+                    st.session_state['delete_trx_id'] = selected_id
+                    st.rerun()
+
+            csv_data = df_all.to_csv(index=False).encode('utf-8')
+            st.download_button("📊 Muat Turun Data (CSV)", data=csv_data, file_name=f"Lejar_Surau_{datetime.now().strftime('%Y%m%d')}.csv", mime="text/csv")
+        else:
+            st.info("Tiada rekod transaksi dijumpai mengikut kriteria tapisan.")
+
+        conn.close()
+
+    # ---------------------------------------------------------------------
+    # 5. CETAK PENYATA MESYUARAT (BULANAN & TAHUNAN)
+    # ---------------------------------------------------------------------
+    elif pilihan == "🖨️ Cetak Penyata Mesyuarat":
+        st.subheader("🖨️ Cetak Penyata Mesyuarat")
+        conn = get_db_connection()
+
+        c_p1, c_p2 = st.columns(2)
+        j_laporan = c_p1.selectbox("Pilih Jenis Penyata", ["Laporan Penyata Bulanan (Mesyuarat AJK)", "Laporan Penutupan Akaun Tahunan (AGM)"])
+
+        if "Bulanan" in j_laporan:
+            df_m = pd.read_sql_query("SELECT DISTINCT bulan_tahun FROM urusniaga ORDER BY bulan_tahun DESC", conn)
+            opt_m = df_m['bulan_tahun'].tolist() if not df_m.empty else [datetime.now().strftime("%Y-%m")]
+            sel_period = c_p2.selectbox("Pilih Bulan Laporan", opt_m)
+
+            if st.button("🖨️ Jana Penyata Bulanan Rasmi", type="primary"):
+                c = conn.cursor()
+                c.execute("SELECT SUM(amaun) FROM urusniaga WHERE bulan_tahun = ? AND jenis LIKE '%Masuk%'", (sel_period,))
+                tot_in = c.fetchone()[0] or 0.0
+                c.execute("SELECT SUM(amaun) FROM urusniaga WHERE bulan_tahun = ? AND jenis LIKE '%Keluar%'", (sel_period,))
+                tot_out = c.fetchone()[0] or 0.0
+                baki = tot_in - tot_out
+
+                c.execute("SELECT kategori, SUM(amaun) FROM urusniaga WHERE bulan_tahun = ? AND jenis LIKE '%Keluar%' GROUP BY kategori ORDER BY 2 DESC", (sel_period,))
+                cat_rows = c.fetchall()
+                c.execute("SELECT tarikh, jenis, kategori, butiran, amaun, no_baucar FROM urusniaga WHERE bulan_tahun = ? ORDER BY tarikh ASC, id ASC", (sel_period,))
+                trx_rows = c.fetchall()
+
+                cat_html = "".join([f"<tr><td>{cat}</td><td style='text-align:right;'>RM {amt:,.2f}</td></tr>" for cat, amt in cat_rows])
+                trx_items = []
+                for r in trx_rows:
+                    badge = "<span style='color:green;font-weight:bold;'>MASUK</span>" if "Masuk" in r[1] else "<span style='color:red;font-weight:bold;'>KELUAR</span>"
+                    pv_col = r[5] if r[5] else "-"
+                    tarikh_r_dwi = format_tarikh_dwikalendar(r[0])
+                    trx_items.append(f"<tr><td>{tarikh_r_dwi}</td><td>{pv_col}</td><td>{badge}</td><td>{r[2]}</td><td>{r[3]}</td><td style='text-align:right;'>RM {r[4]:,.2f}</td></tr>")
+                trx_html = "".join(trx_items)
+                tarikh_cetak_dwi = format_tarikh_dwikalendar(masa_sekarang().strftime("%Y-%m-%d"))
+
+                html_rep = f"""<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="utf-8">
+    <title>Laporan Kewangan Bulanan - {sel_period}</title>
+    <style>
+        body {{ font-family: 'Segoe UI', Arial, sans-serif; padding: 25px; background: #fff; color: #222; }}
+        .header {{ text-align: center; border-bottom: 3px double #1E4C2B; padding-bottom: 12px; margin-bottom: 20px; }}
+        .header h1 {{ margin: 0; font-size: 24px; color: #1E4C2B; text-transform: uppercase; }}
+        .summary-grid {{ display: flex; justify-content: space-between; margin-bottom: 25px; }}
+        .card {{ width: 31%; border: 1px solid #ddd; padding: 12px; border-radius: 4px; box-sizing: border-box; text-align: center; }}
+        table {{ width: 100%; border-collapse: collapse; margin-bottom: 25px; font-size: 13px; }}
+        th, td {{ border: 1px solid #ccc; padding: 8px 10px; }}
+        th {{ background-color: #1E4C2B; color: #fff; text-align: left; }}
+        .sign-area {{ display: flex; justify-content: space-between; margin-top: 50px; page-break-inside: avoid; }}
+        .sign-box {{ width: 28%; text-align: center; border-top: 1px solid #000; padding-top: 5px; font-weight: bold; font-size: 13px; }}
+        @media print {{ .btn {{ display: none; }} body {{ padding: 0; }} }}
+    </style>
+</head>
+<body>
+    <button class="btn" onclick="window.print()" style="background:#1E4C2B;color:#fff;padding:8px 16px;border:none;cursor:pointer;border-radius:4px;margin-bottom:15px;font-weight:bold;">🖨️ Cetak / Simpan sebagai PDF</button>
+    <div class="header">
+        <h1>{nama_surau}</h1>
+        <h2>PENYATA KEWANGAN BULANAN (MESYUARAT JAWATANKUASA)</h2>
+        <div>Tempoh Bulan: {sel_period} | Tarikh Cetakan: {tarikh_cetak_dwi}</div>
+    </div>
+    <div class="summary-grid">
+        <div class="card" style="background:#eaf5ea;border-color:#274E13;">
+            <div style="font-size:12px;font-weight:bold;color:#274E13;">JUMLAH PENERIMAAN (MASUK)</div>
+            <div style="font-size:18px;font-weight:bold;color:#274E13;margin-top:5px;">RM {tot_in:,.2f}</div>
+        </div>
+        <div class="card" style="background:#fdeeee;border-color:#990000;">
+            <div style="font-size:12px;font-weight:bold;color:#990000;">JUMLAH PERBELANJAAN (KELUAR)</div>
+            <div style="font-size:18px;font-weight:bold;color:#990000;margin-top:5px;">RM {tot_out:,.2f}</div>
+        </div>
+        <div class="card" style="background:#eef4fd;border-color:#1155CC;">
+            <div style="font-size:12px;font-weight:bold;color:#1155CC;">LEBIHAN / (KURANGAN) BERSIH</div>
+            <div style="font-size:18px;font-weight:bold;color:#1155CC;margin-top:5px;">RM {baki:,.2f}</div>
+        </div>
+    </div>
+    <h3 style="color:#1E4C2B;">1. Pecahan Perbelanjaan Mengikut Kategori</h3>
+    <table>
+        <tr><th>Kategori Perbelanjaan</th><th style="width:180px;text-align:right;">Jumlah (RM)</th></tr>
+        {cat_html if cat_rows else "<tr><td colspan='2'>Tiada perbelanjaan.</td></tr>"}
+    </table>
+    <h3 style="color:#1E4C2B;">2. Senarai Penuh Urusniaga & Transaksi</h3>
+    <table>
+        <tr><th>Tarikh</th><th>No. Baucar</th><th>Jenis</th><th>Kategori</th><th>Butiran</th><th style="text-align:right;">Amaun (RM)</th></tr>
+        {trx_html if trx_rows else "<tr><td colspan='6'>Tiada transaksi.</td></tr>"}
+    </table>
+    <div class="sign-area">
+        <div class="sign-box">Disediakan Oleh<br>(Bendahari)</div>
+        <div class="sign-box">Disemak Oleh<br>(Pemeriksa Kira-Kira 1)</div>
+        <div class="sign-box">Disahkan Oleh<br>(Pengerusi Surau)</div>
+    </div>
+    <script>window.print();</script>
+</body>
+</html>"""
+                show_printable_html(html_rep, f"Penyata_Bulanan_{sel_period}.html")
+        else:
+            df_y = pd.read_sql_query("SELECT DISTINCT SUBSTR(tarikh, 1, 4) as thn FROM urusniaga ORDER BY thn DESC", conn)
+            opt_y = df_y['thn'].tolist() if not df_y.empty else [datetime.now().strftime("%Y")]
+            sel_year = c_p2.selectbox("Pilih Tahun Laporan (AGM)", opt_y)
+
+            if st.button("🖨️ Jana Penyata Tahunan Rasmi (AGM)", type="primary"):
+                c = conn.cursor()
+                status_thn = get_tahun_status(sel_year)
+                months_names = ["Januari", "Februari", "Mac", "April", "Mei", "Jun", "Julai", "Ogos", "September", "Oktober", "November", "Disember"]
+                rows_html = ""
+                grand_in, grand_out = 0.0, 0.0
+                for m in range(1, 13):
+                    m_str = f"{sel_year}-{m:02d}"
+                    c.execute("SELECT SUM(amaun) FROM urusniaga WHERE bulan_tahun = ? AND jenis LIKE '%Masuk%'", (m_str,))
+                    mi = c.fetchone()[0] or 0.0
+                    c.execute("SELECT SUM(amaun) FROM urusniaga WHERE bulan_tahun = ? AND jenis LIKE '%Keluar%'", (m_str,))
+                    mo = c.fetchone()[0] or 0.0
+                    diff = mi - mo
+                    grand_in += mi
+                    grand_out += mo
+                    diff_color = 'green' if diff >= 0 else 'red'
+                    rows_html += f"<tr><td>{months_names[m-1]} ({m_str})</td><td style='text-align:right;'>RM {mi:,.2f}</td><td style='text-align:right;'>RM {mo:,.2f}</td><td style='text-align:right;font-weight:bold;color:{diff_color};'>RM {diff:,.2f}</td></tr>"
+
+                grand_diff = grand_in - grand_out
+                tarikh_cetak_dwi = format_tarikh_dwikalendar(masa_sekarang().strftime("%Y-%m-%d"))
+                html_agm = f"""<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="utf-8">
+    <title>Penyata Kewangan Tahunan - {sel_year}</title>
+    <style>
+        body {{ font-family: 'Segoe UI', Arial, sans-serif; padding: 25px; background: #fff; color: #222; }}
+        .header {{ text-align: center; border-bottom: 3px double #1E4C2B; padding-bottom: 12px; margin-bottom: 20px; }}
+        .header h1 {{ margin: 0; font-size: 24px; color: #1E4C2B; text-transform: uppercase; }}
+        table {{ width: 100%; border-collapse: collapse; margin-bottom: 25px; font-size: 13px; }}
+        th, td {{ border: 1px solid #ccc; padding: 9px 10px; }}
+        th {{ background-color: #1E4C2B; color: #fff; text-align: left; }}
+        .sign-area {{ display: flex; justify-content: space-between; margin-top: 60px; }}
+        .sign-box {{ width: 28%; text-align: center; border-top: 1px solid #000; padding-top: 5px; font-weight: bold; font-size: 13px; }}
+        @media print {{ .btn {{ display: none; }} body {{ padding: 0; }} }}
+    </style>
+</head>
+<body>
+    <button class="btn" onclick="window.print()" style="background:#1E4C2B;color:#fff;padding:8px 16px;border:none;cursor:pointer;border-radius:4px;margin-bottom:15px;font-weight:bold;">🖨️ Cetak / Simpan sebagai PDF</button>
+    <div class="header">
+        <h1>{nama_surau}</h1>
+        <h2>PENYATA PENUTUPAN AKAUN TAHUNAN (MESYUARAT AGUNG TAHUNAN - AGM)</h2>
+        <div>Tahun Kewangan: {sel_year} (Status: {status_thn.upper()}) | Tarikh Cetakan: {tarikh_cetak_dwi}</div>
+    </div>
+    <table>
+        <tr><th>Bulan</th><th style="text-align:right;">Penerimaan (Masuk)</th><th style="text-align:right;">Perbelanjaan (Keluar)</th><th style="text-align:right;">Lebihan / (Kurangan)</th></tr>
+        {rows_html}
+        <tr style="background:#f4f6f9;font-weight:bold;font-size:14px;">
+            <td>JUMLAH KESELURUHAN SETAHUN</td>
+            <td style="text-align:right;color:#274E13;">RM {grand_in:,.2f}</td>
+            <td style="text-align:right;color:#990000;">RM {grand_out:,.2f}</td>
+            <td style="text-align:right;color:#1155CC;">RM {grand_diff:,.2f}</td>
+        </tr>
+    </table>
+    <div class="sign-area">
+        <div class="sign-box">Disediakan Oleh<br>(Bendahari)</div>
+        <div class="sign-box">Disemak & Diaudit Oleh<br>(Juruaudit Dalaman)</div>
+        <div class="sign-box">Disahkan Oleh<br>(Pengerusi Surau)</div>
+    </div>
+    <script>window.print();</script>
+</body>
+</html>"""
+                show_printable_html(html_agm, f"Penyata_Tahunan_AGM_{sel_year}.html")
+
+        conn.close()
+
+    # ---------------------------------------------------------------------
+    # 6. PENGURUSAN KATEGORI
+    # ---------------------------------------------------------------------
+    elif pilihan == "⚙️ Pengurusan Kategori":
+        st.subheader("⚙️ Pengurusan Kategori")
+        conn = get_db_connection()
+
+        if user['can_modify']:
+            with st.expander("➕ Tambah Kategori Baharu"):
+                with st.form("form_tambah_kat", clear_on_submit=True):
+                    c1, c2 = st.columns(2)
+                    k_jenis = c1.selectbox("Jenis Aliran", ["Penerimaan (Masuk)", "Perbelanjaan (Keluar)"])
+                    k_nama = c2.text_input("Nama Kategori Baharu")
+
+                    fc1, fc2 = st.columns(2)
+                    btn_simpan_k = fc1.form_submit_button("💾 Simpan Kategori", type="primary", use_container_width=True)
+                    btn_batal_k = fc2.form_submit_button("❌ Batal / Reset", use_container_width=True)
+                    if btn_simpan_k:
+                        if k_nama.strip():
+                            try:
+                                c = conn.cursor()
+                                c.execute("INSERT INTO kategori (jenis, nama) VALUES (?, ?)", (k_jenis, k_nama.strip()))
+                                conn.commit()
+                                log_audit(user["nama_penuh"], "TAMBAH KATEGORI", f"{k_jenis} - {k_nama.strip()}")
+                                st.success("Kategori berjaya ditambah!")
+                                st.rerun()
+                            except sqlite3.IntegrityError:
+                                st.error("Nama kategori ini sudah wujud!")
+                        else:
+                            st.warning("Sila masukkan nama kategori.")
+
+            with st.expander("✏️ Kemaskini / Ubah Nama Kategori Sedia Ada"):
+                df_kats_all = pd.read_sql_query("SELECT id, jenis, nama FROM kategori ORDER BY jenis DESC, nama ASC", conn)
+                if not df_kats_all.empty:
+                    k_nonce = st.session_state['kat_edit_nonce']
+                    kat_options = {f"[{r['jenis']}] {r['nama']}": (r['id'], r['nama']) for _, r in df_kats_all.iterrows()}
+                    pilih_kat_label = st.selectbox("Pilih Kategori untuk Diubah:", list(kat_options.keys()), key=f"sel_kat_edit_{k_nonce}")
+
+                    kat_id_edit, nama_kat_asal = kat_options[pilih_kat_label]
+                    nama_kat_baru = st.text_input("Nama Baharu Kategori:", value=nama_kat_asal, key=f"edit_kat_input_{kat_id_edit}_{k_nonce}")
+
+                    st.caption("ℹ️ Nota: Menukar nama kategori akan mengemas kini semua transaksi lejar, baucar, dan tuntutan secara automatik demi integriti data.")
+
+                    b_c1, b_c2 = st.columns(2)
+                    if b_c1.button("💾 Simpan Perubahan Nama Kategori", type="primary", use_container_width=True):
+                        if nama_kat_baru.strip() and nama_kat_baru.strip() != nama_kat_asal:
+                            try:
+                                c = conn.cursor()
+                                c.execute("UPDATE kategori SET nama = ? WHERE id = ?", (nama_kat_baru.strip(), kat_id_edit))
+                                c.execute("UPDATE urusniaga SET kategori = ? WHERE kategori = ?", (nama_kat_baru.strip(), nama_kat_asal))
+                                c.execute("UPDATE payment_vouchers SET kategori = ? WHERE kategori = ?", (nama_kat_baru.strip(), nama_kat_asal))
+                                c.execute("UPDATE tuntutan SET kategori = ? WHERE kategori = ?", (nama_kat_baru.strip(), nama_kat_asal))
+                                conn.commit()
+                                log_audit(user["nama_penuh"], "KEMASKINI KATEGORI", f"Kategori '{nama_kat_asal}' ditukar ke '{nama_kat_baru.strip()}'")
+                                st.success(f"Kategori '{nama_kat_asal}' berjaya ditukar kepada '{nama_kat_baru.strip()}'!")
+                                st.session_state['kat_edit_nonce'] += 1
+                                st.rerun()
+                            except sqlite3.IntegrityError:
+                                st.error("Nama kategori tersebut telah digunakan!")
+                        else:
+                            st.warning("Sila masukkan nama baharu yang berbeza.")
+                    if b_c2.button("❌ Batal / Cancel", key="btn_batal_kat", use_container_width=True):
+                        st.session_state['kat_edit_nonce'] += 1
+                        st.rerun()
+
+        st.markdown("#### Senarai Kategori Sedia Ada")
+        df_kats = pd.read_sql_query("SELECT id, jenis, nama FROM kategori ORDER BY jenis DESC, nama ASC", conn)
+        st.dataframe(df_kats, use_container_width=True, hide_index=True, height=340)
+
+        col_k1, col_k2 = st.columns([1, 3])
+        if col_k1.button("🖨️ Cetak Senarai Kategori"):
+            c = conn.cursor()
+            c.execute("SELECT id, nama FROM kategori WHERE jenis LIKE '%Masuk%' ORDER BY nama ASC")
+            incomes = c.fetchall()
+            c.execute("SELECT id, nama FROM kategori WHERE jenis LIKE '%Keluar%' ORDER BY nama ASC")
+            expenses = c.fetchall()
+
+            inc_html = "".join([f"<tr><td>{i+1}</td><td>{row[1]}</td></tr>" for i, row in enumerate(incomes)])
+            exp_html = "".join([f"<tr><td>{i+1}</td><td>{row[1]}</td></tr>" for i, row in enumerate(expenses)])
+            tarikh_cetak_dwi = format_tarikh_dwikalendar(masa_sekarang().strftime("%Y-%m-%d %H:%M"), sertakan_masa=True)
+
+            html_kats = f"""<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="utf-8">
+    <title>Senarai Kategori Kewangan</title>
+    <style>
+        body {{ font-family: 'Segoe UI', Arial, sans-serif; padding: 25px; }}
+        table {{ width: 100%; border-collapse: collapse; font-size: 13px; }}
+        th, td {{ border: 1px solid #333; padding: 7px 10px; }}
+        th {{ background: #1E4C2B; color: white; }}
+        @media print {{ .btn {{ display: none; }} }}
+    </style>
+</head>
+<body>
+    <button class="btn" onclick="window.print()" style="background:#1E4C2B;color:#fff;padding:8px 16px;border:none;cursor:pointer;border-radius:4px;margin-bottom:15px;font-weight:bold;">🖨️ Cetak / Simpan PDF</button>
+    <h2 style="color:#1E4C2B;text-align:center;margin-bottom:3px;">{nama_surau}</h2>
+    <h3 style="text-align:center;margin-top:0;">CARTA KATEGORI PENERIMAAN (MASUK) & PERBELANJAAN (KELUAR)</h3>
+    <div style="font-size:12px;margin-bottom:10px;">Tarikh Cetakan: {tarikh_cetak_dwi}</div>
+    <div style="display:flex; justify-content:space-between; margin-top:20px;">
+        <div style="width:48%;">
+            <h4 style="color:#274E13;margin-bottom:5px;">1. Kategori Penerimaan (Duit Masuk)</h4>
+            <table><tr><th style="width:40px;">Bil</th><th>Nama Kategori Masuk</th></tr>{inc_html}</table>
+        </div>
+        <div style="width:48%;">
+            <h4 style="color:#990000;margin-bottom:5px;">2. Kategori Perbelanjaan (Duit Keluar)</h4>
+            <table><tr><th style="width:40px;">Bil</th><th>Nama Kategori Keluar</th></tr>{exp_html}</table>
+        </div>
+    </div>
+    <script>window.print();</script>
+</body>
+</html>"""
+            show_printable_html(html_kats, "Senarai_Kategori_Surau.html")
+
+        conn.close()
+
+    # ---------------------------------------------------------------------
+    # 7. LOG AUDIT & INTEGRITI DATA
+    # ---------------------------------------------------------------------
+    elif pilihan == "🔒 Log Audit & Integriti":
+        st.subheader("🔒 Log Audit & Integriti")
+        st.caption("Semua aktiviti log masuk, baucar bayaran, semakan & pengesahan tuntutan, dan urusniaga direkodkan secara kekal.")
+        conn = get_db_connection()
+        df_audit = pd.read_sql_query("SELECT id, tarikh_masa, pengguna, tindakan, butiran FROM audit_log ORDER BY id DESC LIMIT 500", conn)
+        conn.close()
+        st.dataframe(df_audit, use_container_width=True, hide_index=True, height=420)
+
+    # ---------------------------------------------------------------------
+    # 8. PENTADBIRAN SISTEM (ADMIN ONLY)
+    # ---------------------------------------------------------------------
+    elif pilihan == "🛡️ Pentadbiran Sistem" and user.get('is_admin'):
+        st.subheader("🛡️ Pentadbiran Sistem")
+        conn = get_db_connection()
+
+        adm_t1, adm_t_pwd, adm_t2, adm_t3, adm_t4, adm_t5, adm_t6 = st.tabs([
+            "👥 Pengurusan Pengguna & Status",
+            "🔑 Reset Kata Laluan",
+            "👔 Jawatan & Hak Akses",
+            "📅 Tutup/Buka Tahun",
+            "💾 Sandaran & Pulih (Backup)",
+            "🗄️ Statistik Database",
+            "🕌 Profil & Nama Surau"
+        ])
+
+        with adm_t1:
+            st.markdown("##### Senarai Pengguna & Status Keahlian")
+            df_u = pd.read_sql_query("SELECT id, username, nama_penuh, no_telefon, peranan, status FROM users ORDER BY id ASC", conn)
+            df_u['Status Keahlian'] = df_u['status'].apply(lambda s: "🟢 Aktif" if s == "Aktif" else "🔴 Tidak Aktif")
+            st.dataframe(df_u[['id', 'username', 'nama_penuh', 'no_telefon', 'peranan', 'Status Keahlian']], use_container_width=True, hide_index=True, height=280)
+
+            col_pu1, col_pu2 = st.columns([1, 3])
+            if col_pu1.button("🖨️ Cetak Senarai Pengguna"):
+                c = conn.cursor()
+                c.execute("SELECT u.id, u.username, u.nama_penuh, u.no_telefon, u.peranan, j.boleh_ubah_data, u.status FROM users u LEFT JOIN jawatan j ON u.peranan = j.nama_jawatan ORDER BY u.id ASC")
+                u_rows = c.fetchall()
+                tbl_rows = "".join([f"<tr><td>{i+1}</td><td>{r[1]}</td><td><strong>{r[2]}</strong></td><td>{r[3] or '-'}</td><td>{r[4]}</td><td>{'Boleh Ubah Data' if (r[4]=='Admin' or r[5]==1) else ('Pengesah Baucar & Tuntutan' if r[4] in ['Pengerusi', 'Timbalan Pengerusi'] else 'View Only')}</td><td>{r[6]}</td></tr>" for i, r in enumerate(u_rows)])
+                tarikh_cetak_dwi = format_tarikh_dwikalendar(masa_sekarang().strftime("%Y-%m-%d %H:%M"), sertakan_masa=True)
+
+                html_users = f"""<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="utf-8">
+    <title>Senarai Pengguna & Pegawai</title>
+    <style>
+        body {{ font-family: 'Segoe UI', Arial, sans-serif; padding: 25px; }}
+        table {{ width: 100%; border-collapse: collapse; margin-top: 15px; font-size: 13px; }}
+        th, td {{ border: 1px solid #333; padding: 8px 10px; }}
+        th {{ background: #1E4C2B; color: white; }}
+        @media print {{ .btn {{ display: none; }} }}
+    </style>
+</head>
+<body>
+    <button class="btn" onclick="window.print()" style="background:#1E4C2B;color:#fff;padding:8px 16px;border:none;cursor:pointer;border-radius:4px;margin-bottom:15px;font-weight:bold;">🖨️ Cetak / Simpan PDF</button>
+    <h2 style="color:#1E4C2B;text-align:center;margin-bottom:3px;">{nama_surau}</h2>
+    <h3 style="text-align:center;margin-top:0;">SENARAI PEGAWAI & PENGGUNA SISTEM KEWANGAN SURAU</h3>
+    <div style="font-size:12px;margin-bottom:10px;">Tarikh Cetakan: {tarikh_cetak_dwi}</div>
+    <table>
+        <tr><th>Bil</th><th>Username</th><th>Nama Penuh Pegawai</th><th>No. Telefon</th><th>Jawatan / Peranan</th><th>Kuasa Akses Data</th><th>Status Keahlian</th></tr>
+        {tbl_rows}
+    </table>
+    <script>window.print();</script>
+</body>
+</html>"""
+                show_printable_html(html_users, "Senarai_Pengguna.html")
+
+            with st.expander("➕ Tambah Pengguna Baharu"):
+                with st.form("form_add_user", clear_on_submit=True):
+                    cu1, cu2 = st.columns(2)
+                    nu_user = cu1.text_input("Username")
+                    nu_pass = cu2.text_input("Kata Laluan Awal", type="password")
+                    nu_nama = cu1.text_input("Nama Penuh Pegawai")
+                    nu_tel = cu2.text_input("No. Telefon")
+
+                    roles_list = get_senarai_jawatan()
+                    nu_role = cu1.selectbox("Pilih Jawatan / Peranan", roles_list)
+                    nu_status = cu2.selectbox("Status Keahlian", ["Aktif", "Tidak Aktif"])
+
+                    f_u1, f_u2 = st.columns(2)
+                    if f_u1.form_submit_button("💾 Daftarkan Pengguna", type="primary", use_container_width=True):
+                        if nu_user.strip() and nu_pass.strip() and nu_nama.strip():
+                            try:
+                                c = conn.cursor()
+                                c.execute("INSERT INTO users (username, password_hash, nama_penuh, no_telefon, peranan, status) VALUES (?, ?, ?, ?, ?, ?)",
+                                          (nu_user.strip(), hash_password(nu_pass.strip()), nu_nama.strip(), nu_tel.strip(), nu_role, nu_status))
+                                conn.commit()
+                                log_audit(user["nama_penuh"], "TAMBAH PENGGUNA", f"{nu_user} ({nu_role}) - Status: {nu_status}")
+                                st.success(f"Pengguna '{nu_user}' berjaya didaftarkan!")
+                                st.rerun()
+                            except sqlite3.IntegrityError:
+                                st.error("Username ini telah wujud!")
+                        else:
+                            st.warning("Sila lengkapkan maklumat wajib.")
+                    if f_u2.form_submit_button("❌ Batal / Kosongkan", use_container_width=True):
+                        pass
+
+            with st.expander("✏️ Kemaskini Status / Maklumat Pengguna Sedia Ada"):
+                if not df_u.empty:
+                    u_map = {f"#{r['id']} - {r['nama_penuh']} ({r['username']})": r for _, r in df_u.iterrows()}
+                    pilih_user_label = st.selectbox("Pilih Pengguna untuk Dikemaskini:", list(u_map.keys()))
+                    usr_data = u_map[pilih_user_label]
+
+                    with st.form("form_update_user_status"):
+                        col_eu1, col_eu2 = st.columns(2)
+                        up_nama = col_eu1.text_input("Nama Penuh Pegawai", value=usr_data['nama_penuh'])
+                        up_tel = col_eu2.text_input("No. Telefon", value=usr_data['no_telefon'] if usr_data['no_telefon'] != "Tiada" else "")
+
+                        r_opts = get_senarai_jawatan()
+                        up_role = col_eu1.selectbox("Jawatan / Peranan", r_opts, index=r_opts.index(usr_data['peranan']) if usr_data['peranan'] in r_opts else 0)
+                        up_status = col_eu2.selectbox("Status Keahlian", ["Aktif", "Tidak Aktif"], index=0 if usr_data['status'] == 'Aktif' else 1)
+
+                        e_u1, e_u2 = st.columns(2)
+                        if e_u1.form_submit_button("💾 Simpan Kemaskini Pengguna", type="primary", use_container_width=True):
+                            c = conn.cursor()
+                            c.execute("UPDATE users SET nama_penuh = ?, no_telefon = ?, peranan = ?, status = ? WHERE id = ?",
+                                      (up_nama.strip(), up_tel.strip(), up_role, up_status, int(usr_data['id'])))
+                            conn.commit()
+                            log_audit(user["nama_penuh"], "KEMASKINI PENGGUNA", f"Pengguna #{usr_data['id']} ({usr_data['username']}): Jawatan={up_role}, Status={up_status}")
+                            st.success(f"Maklumat pengguna '{usr_data['username']}' berjaya dikemas kini!")
+                            st.rerun()
+                        if e_u2.form_submit_button("❌ Batal / Reset", use_container_width=True):
+                            pass
+
+        with adm_t_pwd:
+            st.markdown("##### 🔑 Reset / Kemaskini Kata Laluan Pengguna (Mengikut ID)")
+            st.caption("Pilih ID pengguna daripada senarai di bawah untuk menetapkan kata laluan baharu.")
+
+            df_u_pwd = pd.read_sql_query("SELECT id, username, nama_penuh, peranan, status FROM users ORDER BY id ASC", conn)
+            if not df_u_pwd.empty:
+                st.dataframe(
+                    df_u_pwd.rename(columns={
+                        'id': 'ID', 'username': 'Username', 'nama_penuh': 'Nama Penuh', 'peranan': 'Jawatan', 'status': 'Status'
+                    }),
+                    use_container_width=True, hide_index=True, height=260
+                )
+
+                u_pwd_map = {f"ID #{r['id']} - {r['username']} ({r['nama_penuh']} | {r['peranan']})": r for _, r in df_u_pwd.iterrows()}
+                pilih_pwd_user = st.selectbox("Pilih ID Pengguna:", list(u_pwd_map.keys()), key="sel_pwd_panel")
+                u_pwd_target = u_pwd_map[pilih_pwd_user]
+
+                with st.form("form_reset_pwd_panel", clear_on_submit=True):
+                    st.info(f"Menetapkan kata laluan baharu bagi **ID #{u_pwd_target['id']}** — Username: `{u_pwd_target['username']}` ({u_pwd_target['nama_penuh']})")
+                    cpw1, cpw2 = st.columns(2)
+                    new_pwd_input = cpw1.text_input("Kata Laluan Baharu (min. 4 aksara):", type="password")
+                    confirm_pwd_input = cpw2.text_input("Sahkan Kata Laluan Baharu:", type="password")
+
+                    rp_b1, rp_b2 = st.columns(2)
+                    if rp_b1.form_submit_button("💾 Simpan Kata Laluan Baharu", type="primary", use_container_width=True):
+                        if not new_pwd_input or len(new_pwd_input.strip()) < 4:
+                            st.warning("Kata laluan mestilah sekurang-kurangnya 4 aksara.")
+                        elif new_pwd_input.strip() != confirm_pwd_input.strip():
+                            st.error("Pengesahan kata laluan tidak sepadan! Sila masukkan semula.")
+                        else:
+                            c = conn.cursor()
+                            c.execute("UPDATE users SET password_hash = ? WHERE id = ?", (hash_password(new_pwd_input.strip()), int(u_pwd_target['id'])))
+                            conn.commit()
+                            log_audit(user["nama_penuh"], "RESET KATA LALUAN", f"Kata laluan bagi ID #{u_pwd_target['id']} ('{u_pwd_target['username']}') telah dikemaskini oleh Admin.")
+                            st.success(f"✅ Kata laluan bagi ID #{u_pwd_target['id']} ('{u_pwd_target['username']}') berjaya dikemaskini!")
+                    if rp_b2.form_submit_button("❌ Batal / Reset", use_container_width=True):
+                        pass
+
+        with adm_t2:
+            st.markdown("##### Pengurusan Jawatan & Bidang Kuasa Dinamik")
+            df_j = pd.read_sql_query("SELECT id, nama_jawatan, boleh_ubah_data, keterangan FROM jawatan ORDER BY id ASC", conn)
+            df_j['Kuasa Akses'] = df_j['boleh_ubah_data'].map({1: 'Boleh Ubah & Rekod Data', 0: 'Paparan Sahaja / Pengesah'})
+            st.dataframe(df_j[['id', 'nama_jawatan', 'Kuasa Akses', 'keterangan']], use_container_width=True, hide_index=True, height=260)
+
+            with st.expander("➕ Tambah Jawatan Baharu"):
+                with st.form("form_add_jawatan", clear_on_submit=True):
+                    nj_nama = st.text_input("Nama Jawatan Baharu (cth: Penolong Bendahari)")
+                    nj_kuasa = st.checkbox("Boleh Mengubah & Merekod Data (Kuasa Bendahari)")
+                    nj_desc = st.text_input("Keterangan Bidang Tugas")
+
+                    j_b1, j_b2 = st.columns(2)
+                    if j_b1.form_submit_button("💾 Simpan Jawatan", type="primary", use_container_width=True):
+                        if nj_nama.strip():
+                            try:
+                                c = conn.cursor()
+                                c.execute("INSERT INTO jawatan (nama_jawatan, boleh_ubah_data, keterangan) VALUES (?, ?, ?)",
+                                          (nj_nama.strip(), 1 if nj_kuasa else 0, nj_desc.strip()))
+                                conn.commit()
+                                log_audit(user["nama_penuh"], "TAMBAH JAWATAN", f"Jawatan: {nj_nama.strip()} (Kuasa: {nj_kuasa})")
+                                st.success("Jawatan berjaya ditambah!")
+                                st.rerun()
+                            except sqlite3.IntegrityError:
+                                st.error("Jawatan ini sudah wujud!")
+                        else:
+                            st.warning("Sila masukkan nama jawatan.")
+                    if j_b2.form_submit_button("❌ Batal / Reset", use_container_width=True):
+                        pass
+
+            with st.expander("✏️ Kemaskini Jawatan Sedia Ada"):
+                if not df_j.empty:
+                    j_map = {f"#{r['id']} - {r['nama_jawatan']}": r for _, r in df_j.iterrows()}
+                    sel_j_label = st.selectbox("Pilih Jawatan:", list(j_map.keys()))
+                    j_target = j_map[sel_j_label]
+
+                    with st.form("form_edit_jawatan"):
+                        ej_nama = st.text_input("Nama Jawatan:", value=j_target['nama_jawatan'])
+                        ej_kuasa = st.checkbox("Boleh Mengubah & Merekod Data", value=bool(j_target['boleh_ubah_data'] == 1))
+                        ej_desc = st.text_input("Keterangan Tugas:", value=j_target['keterangan'] or "")
+
+                        ej_b1, ej_b2 = st.columns(2)
+                        if ej_b1.form_submit_button("💾 Simpan Perubahan Jawatan", type="primary", use_container_width=True):
+                            if ej_nama.strip():
+                                try:
+                                    c = conn.cursor()
+                                    c.execute("UPDATE jawatan SET nama_jawatan = ?, boleh_ubah_data = ?, keterangan = ? WHERE id = ?",
+                                              (ej_nama.strip(), 1 if ej_kuasa else 0, ej_desc.strip(), int(j_target['id'])))
+                                    c.execute("UPDATE users SET peranan = ? WHERE peranan = ?", (ej_nama.strip(), j_target['nama_jawatan']))
+                                    conn.commit()
+                                    log_audit(user["nama_penuh"], "KEMASKINI JAWATAN", f"Jawatan #{j_target['id']} dikemaskini kepada '{ej_nama.strip()}'")
+                                    st.success("Jawatan berjaya dikemas kini!")
+                                    st.rerun()
+                                except sqlite3.IntegrityError:
+                                    st.error("Nama jawatan tersebut sudah digunakan!")
+                            else:
+                                st.warning("Nama jawatan tidak boleh dibiarkan kosong.")
+                        if ej_b2.form_submit_button("❌ Batal / Reset", use_container_width=True):
+                            pass
+
+        with adm_t3:
+            st.markdown("##### Kawalan Penutupan Tahun Kewangan")
+            df_thn = pd.read_sql_query("SELECT tahun, status, ditutup_oleh, ditutup_pada FROM tahun_kewangan ORDER BY tahun DESC", conn)
+            st.dataframe(df_thn, use_container_width=True, hide_index=True, height=220)
+
+            ct1, ct2 = st.columns(2)
+            thn_pilih = ct1.selectbox("Pilih Tahun", df_thn['tahun'].tolist() if not df_thn.empty else [datetime.now().strftime("%Y")])
+            act_thn = ct2.radio("Tindakan", ["Kunci / Tutup Tahun", "Buka Semula Tahun"])
+            if st.button("Laksanakan Status Tahun", type="primary"):
+                c = conn.cursor()
+                if "Tutup" in act_thn:
+                    c.execute("UPDATE tahun_kewangan SET status = 'Tutup', ditutup_oleh = ?, ditutup_pada = ? WHERE tahun = ?",
+                              (user['nama_penuh'], masa_sekarang().strftime("%Y-%m-%d %H:%M:%S"), str(thn_pilih)))
+                    log_audit(user["nama_penuh"], "TUTUP TAHUN", f"Tahun {thn_pilih} ditutup.")
+                    st.success(f"Tahun {thn_pilih} telah DITUTUP.")
+                else:
+                    c.execute("UPDATE tahun_kewangan SET status = 'Buka', ditutup_oleh = NULL, ditutup_pada = NULL WHERE tahun = ?", (str(thn_pilih),))
+                    log_audit(user["nama_penuh"], "BUKA TAHUN", f"Tahun {thn_pilih} dibuka semula.")
+                    st.success(f"Tahun {thn_pilih} telah DIBUKA SEMULA.")
+                conn.commit()
+                st.rerun()
+
+        with adm_t4:
+            st.markdown("##### 💾 Sandaran & Pemulihan Pangkalan Data (.db)")
+            if os.path.exists('sistem_surau.db'):
+                with open('sistem_surau.db', 'rb') as f_db:
+                    st.download_button("💾 Muat Turun Fail Sandaran Pangkalan Data (sistem_surau.db)", data=f_db, file_name=f"Backup_Surau_{masa_sekarang().strftime('%Y%m%d_%H%M%S')}.db", mime="application/x-sqlite3", type="primary")
+
+            st.markdown("---")
+            st.markdown("##### 🔄 Pulihkan Pangkalan Data dari Fail (.db)")
+            uploaded_db = st.file_uploader("Pilih fail .db untuk dipulihkan", type=["db", "sqlite", "sqlite3"])
+            if uploaded_db is not None:
+                if st.button("⚠️ Sahkan & Pulihkan Database", type="secondary"):
+                    shutil.copy2('sistem_surau.db', f"sistem_surau_pre_restore_{masa_sekarang().strftime('%Y%m%d_%H%M%S')}.bak")
+                    with open('sistem_surau.db', 'wb') as f_dest:
+                        f_dest.write(uploaded_db.getbuffer())
+                    log_audit(user["nama_penuh"], "PULIHKAN DATABASE", "Database dipulihkan via fail muat naik Web.")
+                    st.success("Pangkalan data berjaya dipulihkan!")
+                    st.rerun()
+
+        with adm_t5:
+            st.markdown("##### 🗄️ Statistik Fail Pangkalan Data SQLite3")
+            db_size = os.path.getsize('sistem_surau.db') / 1024 if os.path.exists('sistem_surau.db') else 0
+            st.write(f"**Lokasi Fail:** `{os.path.realpath('sistem_surau.db')}`")
+            st.write(f"**Saiz Fail Semasa:** `{db_size:,.2f} KB`")
+
+            c = conn.cursor()
+            c.execute("SELECT COUNT(*) FROM urusniaga"); n_trx = c.fetchone()[0]
+            c.execute("SELECT COUNT(*) FROM payment_vouchers"); n_pv = c.fetchone()[0]
+            c.execute("SELECT COUNT(*) FROM tuntutan"); n_tnt = c.fetchone()[0]
+            c.execute("SELECT COUNT(*) FROM rekod_elaun"); n_el = c.fetchone()[0]
+            c.execute("SELECT COUNT(*) FROM users"); n_usr = c.fetchone()[0]
+            c.execute("SELECT COUNT(*) FROM kategori"); n_kat = c.fetchone()[0]
+            c.execute("SELECT COUNT(*) FROM jawatan"); n_jwt = c.fetchone()[0]
+            c.execute("SELECT COUNT(*) FROM audit_log"); n_aud = c.fetchone()[0]
+
+            st.write(f"• **Jumlah Baucar Bayaran (PV):** {n_pv:,} rekod")
+            st.write(f"• **Jumlah Tuntutan Perbelanjaan:** {n_tnt:,} rekod")
+            st.write(f"• **Jumlah Rekod Elaun Imam/Bilal:** {n_el:,} rekod")
+            st.write(f"• **Jumlah Urusniaga:** {n_trx:,} rekod")
+            st.write(f"• **Jumlah Pengguna:** {n_usr:,} orang")
+            st.write(f"• **Jumlah Kategori:** {n_kat:,} kategori")
+            st.write(f"• **Jumlah Jawatan:** {n_jwt:,} jawatan")
+            st.write(f"• **Jumlah Jejak Audit:** {n_aud:,} log")
+
+            if st.button("⚡ Optimumkan Pangkalan Data (VACUUM)"):
+                conn.execute("VACUUM")
+                log_audit(user["nama_penuh"], "VACUUM DB", "Database dioptimumkan via Web.")
+                st.success("Pangkalan data telah dioptimumkan!")
+
+            st.divider()
+            st.markdown("##### 🚨 Zon Bahaya: Set Semula Semua Data Sistem (Kecuali Pengguna)")
+            st.warning(
+                "Tindakan ini akan memadam semua rekod Urusniaga, Baucar (PV), Tuntutan, Rekod Elaun, "
+                "Tahun Kewangan, Log Audit, serta fail lampiran resit. "
+                "Akaun pengguna (`users`) dan profil surau (`tetapan`) akan dikekalkan."
+            )
+            sah_reset = st.checkbox("Saya faham dan ingin memadam semua data sistem ini.", key="chk_sah_reset_db")
+            teks_sah = st.text_input("Taip RESET untuk mengesahkan:", key="txt_sah_reset_db")
+
+            if st.button("🗑️ Reset Semua Data Sistem", type="primary", disabled=not sah_reset, key="btn_reset_semua_data"):
+                if teks_sah.strip().upper() != "RESET":
+                    st.error("Sila taip perkataan RESET pada kotak pengesahan di atas.")
+                else:
+                    reset_database_kecuali_pengguna("users")
+                    log_audit(
+                        user["nama_penuh"],
+                        "RESET DATABASE",
+                        "Semua data sistem (kecuali users & tetapan) diset semula dan fail lampiran dibersihkan."
+                    )
+                    st.success("Semua data sistem berjaya diset semula!")
+                    st.rerun()
+
+        with adm_t6:
+            st.markdown("##### 🕌 Kemaskini Maklumat & Nama Rasmi Surau")
+            c = conn.cursor()
+            c.execute("SELECT nama_surau, alamat_surau FROM tetapan WHERE id = 1")
+            row_tetapan = c.fetchone()
+            curr_nama = row_tetapan[0] if row_tetapan else "Surau An Najdah"
+            curr_alamat = row_tetapan[1] if (row_tetapan and row_tetapan[1]) else ""
+
+            with st.form("form_tetapan_surau"):
+                input_nama_surau = st.text_input("Nama Rasmi Surau:", value=curr_nama)
+                input_alamat = st.text_area("Alamat Surau (Pilihan):", value=curr_alamat)
+
+                t_b1, t_b2 = st.columns(2)
+                if t_b1.form_submit_button("💾 Simpan Maklumat Surau", type="primary", use_container_width=True):
+                    if input_nama_surau.strip():
+                        c.execute("UPDATE tetapan SET nama_surau = ?, alamat_surau = ? WHERE id = 1",
+                                  (input_nama_surau.strip(), input_alamat.strip()))
+                        conn.commit()
+                        log_audit(user["nama_penuh"], "KEMASKINI TETAPAN", f"Nama surau ditukar kepada '{input_nama_surau.strip()}'")
+                        st.success(f"Nama surau berjaya dikemaskini kepada '{input_nama_surau.strip()}'!")
+                        st.rerun()
+                    else:
+                        st.error("Nama surau tidak boleh dibiarkan kosong!")
+                if t_b2.form_submit_button("❌ Batal / Reset", use_container_width=True):
+                    pass
+
+        conn.close()
+
+if st.session_state['logged_in']:
+    main_app()
+else:
+    login_page()
