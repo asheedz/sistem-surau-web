@@ -2122,7 +2122,7 @@ def main_app():
                          FROM urusniaga
                          WHERE {bln_filter} AND LOWER(TRIM(jenis)) LIKE '%%keluar%%'
                          GROUP BY TRIM(kategori)
-                         HAVING jumlah > 0
+                         HAVING {amt_expr} > 0
                          ORDER BY jumlah DESC"""
             query_pv_komitmen = f"""SELECT {amt_expr} FROM payment_vouchers
                                     WHERE SUBSTR(TRIM(tarikh_baucar), 1, 7) = %s
@@ -2134,7 +2134,7 @@ def main_app():
                                           AND status = 'Diluluskan'
                                           AND urusniaga_id IS NULL
                                         GROUP BY TRIM(kategori)
-                                        HAVING jumlah > 0"""
+                                        HAVING {amt_expr} > 0"""
             val = (period,)
             tahun_semak = period[:4]
         else:
@@ -2146,7 +2146,7 @@ def main_app():
                          FROM urusniaga
                          WHERE {thn_filter} AND LOWER(TRIM(jenis)) LIKE '%%keluar%%'
                          GROUP BY TRIM(kategori)
-                         HAVING jumlah > 0
+                         HAVING {amt_expr} > 0
                          ORDER BY jumlah DESC"""
             query_pv_komitmen = f"""SELECT {amt_expr} FROM payment_vouchers
                                     WHERE SUBSTR(TRIM(tarikh_baucar), 1, 4) = %s
@@ -2158,7 +2158,7 @@ def main_app():
                                           AND status = 'Diluluskan'
                                           AND urusniaga_id IS NULL
                                         GROUP BY TRIM(kategori)
-                                        HAVING jumlah > 0"""
+                                        HAVING {amt_expr} > 0"""
             val = (period,)
             tahun_semak = period
 
