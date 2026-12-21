@@ -2,6 +2,7 @@ import streamlit as st
 import warnings
 warnings.filterwarnings("ignore", category=UserWarning, message=".*pandas only supports SQLAlchemy.*")
 import psycopg2
+from psycopg2 import pool as pg_pool
 from psycopg2 import IntegrityError as DBIntegrityError
 from supabase import create_client
 from datetime import datetime, timezone, timedelta, date
@@ -134,8 +135,74 @@ def format_tarikh_dwikalendar(tarikh_input, sertakan_masa=False):
 def hash_password(password):
     return hashlib.sha256(password.encode('utf-8')).hexdigest()
 
+class _PooledConnection:
+    """Pembalut sambungan supaya conn.close() memulangkan sambungan ke pool tanpa memutuskan SSL/TCP."""
+    def __init__(self, pool_obj, raw_conn):
+        self._pool = pool_obj
+        self._conn = raw_conn
+        self._returned = False
+
+    def __getattr__(self, name):
+        return getattr(self._conn, name)
+
+    def close(self):
+        if self._returned:
+            return
+        self._returned = True
+        try:
+            if not self._conn.closed:
+                if self._conn.status != psycopg2.extensions.STATUS_READY:
+                    self._conn.rollback()
+                self._pool.putconn(self._conn)
+            else:
+                self._pool.putconn(self._conn, close=True)
+        except Exception:
+            try:
+                self._pool.putconn(self._conn, close=True)
+            except Exception:
+                pass
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        if exc_type is not None:
+            try:
+                self._conn.rollback()
+            except Exception:
+                pass
+        self.close()
+
+@st.cache_resource
+def _get_pg_pool():
+    return pg_pool.ThreadedConnectionPool(
+        minconn=1,
+        maxconn=10,
+        dsn=st.secrets["DATABASE_URL"],
+        connect_timeout=15,
+        keepalives=1,
+        keepalives_idle=30,
+        keepalives_interval=10,
+        keepalives_count=5,
+    )
+
 def get_db_connection():
-    return psycopg2.connect(st.secrets["DATABASE_URL"], connect_timeout=15)
+    p = _get_pg_pool()
+    for _ in range(2):
+        raw_conn = p.getconn()
+        try:
+            if raw_conn.closed:
+                p.putconn(raw_conn, close=True)
+                continue
+            with raw_conn.cursor() as cur:
+                cur.execute("SELECT 1")
+            return _PooledConnection(p, raw_conn)
+        except Exception:
+            try:
+                p.putconn(raw_conn, close=True)
+            except Exception:
+                pass
+    return _PooledConnection(p, p.getconn())
 
 def init_db():
     conn = get_db_connection()
@@ -430,6 +497,7 @@ def log_audit(pengguna, tindakan, butiran):
     conn.commit()
     conn.close()
 
+@st.cache_data(ttl=60, show_spinner=False)
 def check_boleh_ubah_data(peranan):
     if peranan == 'Admin':
         return True
@@ -442,6 +510,7 @@ def check_boleh_ubah_data(peranan):
         return bool(row[0] == 1)
     return peranan in ['Admin', 'Bendahari']
 
+@st.cache_data(ttl=60, show_spinner=False)
 def check_boleh_tanda_kehadiran(peranan):
     """Menyemak sama ada peranan pengguna dibenarkan menanda kehadiran Imam/Bilal (Auditor sentiasa disekat)."""
     if not peranan:
@@ -468,6 +537,7 @@ def check_boleh_sahkan_baucar(peranan):
     """Hanya Pengerusi atau Timbalan Pengerusi berkuasa mengesahkan baucar/tuntutan dan memberi kebenaran edit selepas kelulusan."""
     return peranan in ['Pengerusi', 'Timbalan Pengerusi']
 
+@st.cache_data(ttl=60, show_spinner=False)
 def get_senarai_jawatan():
     conn = get_db_connection()
     c = conn.cursor()
@@ -476,6 +546,7 @@ def get_senarai_jawatan():
     conn.close()
     return rows if rows else ["Admin", "Bendahari", "Pengerusi", "Timbalan Pengerusi", "AJK"]
 
+@st.cache_data(ttl=60, show_spinner=False)
 def get_tahun_status(tahun):
     conn = get_db_connection()
     c = conn.cursor()
@@ -484,6 +555,7 @@ def get_tahun_status(tahun):
     conn.close()
     return row[0] if row else 'Buka'
 
+@st.cache_data(ttl=60, show_spinner=False)
 def get_nama_surau():
     conn = get_db_connection()
     c = conn.cursor()
@@ -492,6 +564,7 @@ def get_nama_surau():
     conn.close()
     return row[0] if row else "Surau An Najdah"
 
+@st.cache_data(ttl=60, show_spinner=False)
 def get_maklumat_surau():
     conn = get_db_connection()
     c = conn.cursor()
@@ -671,7 +744,12 @@ def reset_database_kecuali_pengguna(jadual_pengguna="users"):
 
     delete_all_lampiran_resit()
 
-init_db()
+@st.cache_resource
+def jalankan_init_db_sekali():
+    init_db()
+    return True
+
+jalankan_init_db_sekali()
 
 # =========================================================================
 # PENGURUSAN SESI (SESSION STATE)
@@ -1749,9 +1827,9 @@ def paparan_modul_elaun_imam_bilal(user, nama_surau, alamat_surau=""):
             ic_ind2.metric(f"Jumlah Terkumpul Elaun Direkod ({pilih_ind})", f"RM {tot_elaun_ind:,.2f}")
 
             df_el_ind = pd.read_sql_query(
-                """SELECT bulan_elaun AS 'Bulan', jawatan_tugas AS 'Tugas', bilangan_waktu AS 'Waktu',
-                          kadar_sewaktu AS 'Kadar (RM)', elaun_tetap AS 'Tetap (RM)', jumlah_elaun AS 'Jumlah (RM)',
-                          COALESCE(no_baucar_pv, '-') AS 'No. Baucar PV'
+                """SELECT bulan_elaun AS "Bulan", jawatan_tugas AS "Tugas", bilangan_waktu AS "Waktu",
+                          kadar_sewaktu AS "Kadar (RM)", elaun_tetap AS "Tetap (RM)", jumlah_elaun AS "Jumlah (RM)",
+                          COALESCE(no_baucar_pv, '-') AS "No. Baucar PV"
                    FROM rekod_elaun WHERE nama_penerima = %s ORDER BY id DESC""",
                 conn, params=(pilih_ind,)
             )
@@ -2056,6 +2134,7 @@ def main_app():
                     c.execute("UPDATE tetapan SET nama_surau = %s WHERE id = 1", (nama_baru.strip(),))
                     conn.commit()
                     conn.close()
+                    st.cache_data.clear()
                     st.cache_data.clear()
                     log_audit(user["nama_penuh"], "KEMASKINI TETAPAN", f"Nama surau ditukar kepada '{nama_baru.strip()}'")
                     st.success("Nama surau berjaya dikemaskini!")
@@ -4137,6 +4216,7 @@ def main_app():
                                           (nj_nama.strip(), 1 if nj_kuasa else 0, att_flag, nj_desc.strip()))
                                 conn.commit()
                                 st.cache_data.clear()
+                                st.cache_data.clear()
                                 log_audit(user["nama_penuh"], "TAMBAH JAWATAN", f"Jawatan: {nj_nama.strip()} (Kuasa Kewangan: {nj_kuasa}, Tanda Kehadiran: {bool(att_flag)})")
                                 st.success("Jawatan berjaya ditambah!")
                                 st.rerun()
@@ -4210,10 +4290,12 @@ def main_app():
                     c.execute("UPDATE tahun_kewangan SET status = 'Tutup', ditutup_oleh = %s, ditutup_pada = %s WHERE tahun = %s",
                               (user['nama_penuh'], masa_sekarang().strftime("%Y-%m-%d %H:%M:%S"), str(thn_pilih)))
                     st.cache_data.clear()
+                    st.cache_data.clear()
                     log_audit(user["nama_penuh"], "TUTUP TAHUN", f"Tahun {thn_pilih} ditutup.")
                     st.success(f"Tahun {thn_pilih} telah DITUTUP.")
                 else:
                     c.execute("UPDATE tahun_kewangan SET status = 'Buka', ditutup_oleh = NULL, ditutup_pada = NULL WHERE tahun = %s", (str(thn_pilih),))
+                    st.cache_data.clear()
                     st.cache_data.clear()
                     log_audit(user["nama_penuh"], "BUKA TAHUN", f"Tahun {thn_pilih} dibuka semula.")
                     st.success(f"Tahun {thn_pilih} telah DIBUKA SEMULA.")
@@ -4311,6 +4393,7 @@ def main_app():
                         c.execute("UPDATE tetapan SET nama_surau = %s, alamat_surau = %s WHERE id = 1",
                                   (input_nama_surau.strip(), input_alamat.strip()))
                         conn.commit()
+                        st.cache_data.clear()
                         st.cache_data.clear()
                         log_audit(user["nama_penuh"], "KEMASKINI TETAPAN", f"Nama surau ditukar kepada '{input_nama_surau.strip()}'")
                         st.success(f"Nama surau berjaya dikemaskini kepada '{input_nama_surau.strip()}'!")
