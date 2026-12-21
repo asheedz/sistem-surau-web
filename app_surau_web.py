@@ -1,5 +1,9 @@
 import streamlit as st
-import sqlite3
+import warnings
+warnings.filterwarnings("ignore", category=UserWarning, message=".*pandas only supports SQLAlchemy.*")
+import psycopg2
+from psycopg2 import IntegrityError as DBIntegrityError
+from supabase import create_client
 from datetime import datetime, timezone, timedelta, date
 import calendar
 import json
@@ -26,8 +30,42 @@ st.set_page_config(
     initial_sidebar_state="expanded"
 )
 
-UPLOAD_DIR_TUNTUTAN = "lampiran_tuntutan"
-os.makedirs(UPLOAD_DIR_TUNTUTAN, exist_ok=True)
+SUPABASE_BUCKET = st.secrets.get("SUPABASE_BUCKET", "lampiran-tuntutan")
+
+@st.cache_resource
+def get_supabase_client():
+    return create_client(st.secrets["SUPABASE_URL"], st.secrets["SUPABASE_KEY"])
+
+def upload_lampiran_resit(file_obj, no_tuntutan):
+    """Muat naik bukti resit ke Supabase Storage dan kembalikan laluan objek."""
+    safe_name = f"{no_tuntutan}_{os.path.basename(file_obj.name)}"
+    content_type = file_obj.type or "application/octet-stream"
+    supabase = get_supabase_client()
+    supabase.storage.from_(SUPABASE_BUCKET).upload(
+        path=safe_name,
+        file=file_obj.getvalue(),
+        file_options={"content-type": content_type, "upsert": "true"}
+    )
+    return safe_name
+
+def download_lampiran_resit(lampiran_path):
+    """Muat turun bytes bukti resit daripada Supabase Storage."""
+    if not lampiran_path:
+        return None
+    supabase = get_supabase_client()
+    return supabase.storage.from_(SUPABASE_BUCKET).download(lampiran_path)
+
+def delete_all_lampiran_resit():
+    """Padam semua fail lampiran dalam bucket Supabase Storage (digunakan semasa Reset DB)."""
+    try:
+        supabase = get_supabase_client()
+        files = supabase.storage.from_(SUPABASE_BUCKET).list()
+        if files:
+            paths = [f["name"] for f in files if isinstance(f, dict) and f.get("name")]
+            if paths:
+                supabase.storage.from_(SUPABASE_BUCKET).remove(paths)
+    except Exception:
+        pass
 
 # =========================================================================
 # FUNGSI MASA TEMPATAN (MALAYSIA UTC+8), DWIKALENDAR & CRYPTOGRAPHY
@@ -97,9 +135,7 @@ def hash_password(password):
     return hashlib.sha256(password.encode('utf-8')).hexdigest()
 
 def get_db_connection():
-    conn = sqlite3.connect('sistem_surau.db', timeout=30.0, check_same_thread=False)
-    conn.execute("PRAGMA journal_mode=WAL;")
-    return conn
+    return psycopg2.connect(st.secrets["DATABASE_URL"], connect_timeout=15)
 
 def init_db():
     conn = get_db_connection()
@@ -107,7 +143,7 @@ def init_db():
 
     # 1. Users Table with status
     c.execute("""CREATE TABLE IF NOT EXISTS users (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        id SERIAL PRIMARY KEY,
         username TEXT UNIQUE NOT NULL,
         password_hash TEXT NOT NULL,
         nama_penuh TEXT NOT NULL,
@@ -116,28 +152,21 @@ def init_db():
         status TEXT NOT NULL DEFAULT 'Aktif'
     )""")
 
-    c.execute("PRAGMA table_info(users)")
-    cols = [col[1] for col in c.fetchall()]
-    if 'no_telefon' not in cols:
-        c.execute("ALTER TABLE users ADD COLUMN no_telefon TEXT")
-    if 'status' not in cols:
-        c.execute("ALTER TABLE users ADD COLUMN status TEXT NOT NULL DEFAULT 'Aktif'")
-        c.execute("UPDATE users SET status = 'Aktif' WHERE status IS NULL OR TRIM(status) = ''")
+    c.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS no_telefon TEXT")
+    c.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'Aktif'")
+    c.execute("UPDATE users SET status = 'Aktif' WHERE status IS NULL OR TRIM(status) = ''")
 
     # 2. Jawatan Table
     c.execute("""CREATE TABLE IF NOT EXISTS jawatan (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        id SERIAL PRIMARY KEY,
         nama_jawatan TEXT UNIQUE NOT NULL,
         boleh_ubah_data INTEGER NOT NULL DEFAULT 0,
         boleh_tanda_kehadiran INTEGER NOT NULL DEFAULT 1,
         keterangan TEXT
     )""")
 
-    c.execute("PRAGMA table_info(jawatan)")
-    j_cols = [col[1] for col in c.fetchall()]
-    if 'boleh_tanda_kehadiran' not in j_cols:
-        c.execute("ALTER TABLE jawatan ADD COLUMN boleh_tanda_kehadiran INTEGER NOT NULL DEFAULT 1")
-        c.execute("UPDATE jawatan SET boleh_tanda_kehadiran = 0 WHERE LOWER(TRIM(nama_jawatan)) LIKE 'auditor%'")
+    c.execute("ALTER TABLE jawatan ADD COLUMN IF NOT EXISTS boleh_tanda_kehadiran INTEGER NOT NULL DEFAULT 1")
+    c.execute("UPDATE jawatan SET boleh_tanda_kehadiran = 0 WHERE LOWER(TRIM(nama_jawatan)) LIKE 'auditor%'")
 
     default_roles = [
         ('Admin', 1, 1, 'Akses Penuh Sistem, Pengurusan Pengguna, Jawatan & Database'),
@@ -150,7 +179,7 @@ def init_db():
     ]
     for r_name, r_mod, r_att, r_desc in default_roles:
         c.execute(
-            "INSERT OR IGNORE INTO jawatan (nama_jawatan, boleh_ubah_data, boleh_tanda_kehadiran, keterangan) VALUES (?, ?, ?, ?)",
+            "INSERT INTO jawatan (nama_jawatan, boleh_ubah_data, boleh_tanda_kehadiran, keterangan) VALUES (%s, %s, %s, %s) ON CONFLICT DO NOTHING",
             (r_name, r_mod, r_att, r_desc)
         )
 
@@ -164,12 +193,12 @@ def init_db():
         ('ajk1', 'ajk123', '', 'XXX-XXX XXXX', 'AJK', 'Tidak Aktif')
     ]
     for u_name, u_pass, u_full, u_tel, u_role, u_stat in default_users:
-        c.execute("SELECT id FROM users WHERE LOWER(TRIM(username)) = LOWER(?)", (u_name.strip(),))
+        c.execute("SELECT id FROM users WHERE LOWER(TRIM(username)) = LOWER(%s)", (u_name.strip(),))
         if not c.fetchone():
             c.execute(
-                """INSERT OR IGNORE INTO users
+                """INSERT INTO users
                    (username, password_hash, nama_penuh, no_telefon, peranan, status)
-                   VALUES (?, ?, ?, ?, ?, ?)""",
+                   VALUES (%s, %s, %s, %s, %s, %s) ON CONFLICT DO NOTHING""",
                 (u_name.strip(), hash_password(u_pass), u_full, u_tel, u_role, u_stat)
             )
     conn.commit()
@@ -181,10 +210,7 @@ def init_db():
         alamat_surau TEXT,
         bg_image_path TEXT
     )""")
-    c.execute("PRAGMA table_info(tetapan)")
-    t_cols = [col[1] for col in c.fetchall()]
-    if 'bg_image_path' not in t_cols:
-        c.execute("ALTER TABLE tetapan ADD COLUMN bg_image_path TEXT")
+    c.execute("ALTER TABLE tetapan ADD COLUMN IF NOT EXISTS bg_image_path TEXT")
 
     c.execute("SELECT * FROM tetapan WHERE id = 1")
     if not c.fetchone():
@@ -200,7 +226,7 @@ def init_db():
 
     # 5. Categories Table
     c.execute("""CREATE TABLE IF NOT EXISTS kategori (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        id SERIAL PRIMARY KEY,
         jenis TEXT NOT NULL,
         nama TEXT NOT NULL UNIQUE
     )""")
@@ -216,19 +242,19 @@ def init_db():
             "Program / Jamuan / Aktiviti", "Pembelian Barang Keperluan", "Kerja-Kerja Pembersihan", "Lain-lain Perbelanjaan"
         ]
         for inc in default_incomes:
-            c.execute("INSERT INTO kategori (jenis, nama) VALUES ('Penerimaan (Masuk)', ?)", (inc,))
+            c.execute("INSERT INTO kategori (jenis, nama) VALUES ('Penerimaan (Masuk)', %s)", (inc,))
         for exp in default_expenses:
-            c.execute("INSERT INTO kategori (jenis, nama) VALUES ('Perbelanjaan (Keluar)', ?)", (exp,))
+            c.execute("INSERT INTO kategori (jenis, nama) VALUES ('Perbelanjaan (Keluar)', %s)", (exp,))
 
     # 6. Transactions Table
     c.execute("""CREATE TABLE IF NOT EXISTS urusniaga (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        id SERIAL PRIMARY KEY,
         tarikh TEXT NOT NULL,
         bulan_tahun TEXT NOT NULL,
         jenis TEXT NOT NULL,
         kategori TEXT NOT NULL,
         butiran TEXT NOT NULL,
-        amaun REAL NOT NULL,
+        amaun DOUBLE PRECISION NOT NULL,
         no_baucar TEXT,
         dicipta_oleh TEXT NOT NULL,
         dicipta_pada TEXT NOT NULL,
@@ -237,27 +263,21 @@ def init_db():
         nota_kemaskini_admin TEXT
     )""")
 
-    c.execute("PRAGMA table_info(urusniaga)")
-    u_cols = [col[1] for col in c.fetchall()]
-    if 'no_baucar' not in u_cols:
-        c.execute("ALTER TABLE urusniaga ADD COLUMN no_baucar TEXT")
-    if 'dikemaskini_oleh' not in u_cols:
-        c.execute("ALTER TABLE urusniaga ADD COLUMN dikemaskini_oleh TEXT")
-    if 'dikemaskini_pada' not in u_cols:
-        c.execute("ALTER TABLE urusniaga ADD COLUMN dikemaskini_pada TEXT")
-    if 'nota_kemaskini_admin' not in u_cols:
-        c.execute("ALTER TABLE urusniaga ADD COLUMN nota_kemaskini_admin TEXT")
+    c.execute("ALTER TABLE urusniaga ADD COLUMN IF NOT EXISTS no_baucar TEXT")
+    c.execute("ALTER TABLE urusniaga ADD COLUMN IF NOT EXISTS dikemaskini_oleh TEXT")
+    c.execute("ALTER TABLE urusniaga ADD COLUMN IF NOT EXISTS dikemaskini_pada TEXT")
+    c.execute("ALTER TABLE urusniaga ADD COLUMN IF NOT EXISTS nota_kemaskini_admin TEXT")
 
     # 7. Payment Vouchers Table
     c.execute("""CREATE TABLE IF NOT EXISTS payment_vouchers (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        id SERIAL PRIMARY KEY,
         no_baucar TEXT UNIQUE NOT NULL,
         tarikh_baucar TEXT NOT NULL,
         nama_penerima TEXT NOT NULL,
         no_rujukan TEXT,
         kategori TEXT NOT NULL,
         butiran TEXT NOT NULL,
-        amaun REAL NOT NULL,
+        amaun DOUBLE PRECISION NOT NULL,
         kaedah_bayaran TEXT NOT NULL DEFAULT 'Tunai',
         status TEXT NOT NULL DEFAULT 'Menunggu Kelulusan',
         dicipta_oleh TEXT NOT NULL,
@@ -278,7 +298,7 @@ def init_db():
 
     # 8. Tuntutan Perbelanjaan Table
     c.execute("""CREATE TABLE IF NOT EXISTS tuntutan (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        id SERIAL PRIMARY KEY,
         no_tuntutan TEXT UNIQUE NOT NULL,
         tarikh_tuntutan TEXT NOT NULL,
         tarikh_resit TEXT NOT NULL,
@@ -287,7 +307,7 @@ def init_db():
         no_resit_kedai TEXT,
         kategori TEXT NOT NULL,
         butiran TEXT NOT NULL,
-        amaun REAL NOT NULL,
+        amaun DOUBLE PRECISION NOT NULL,
         kaedah_bayaran_balik TEXT NOT NULL DEFAULT 'Tunai',
         maklumat_akaun_bank TEXT,
         lampiran_path TEXT,
@@ -315,15 +335,15 @@ def init_db():
 
     # 9. Direktori / Daftar Induk Imam, Bilal & Siak Table
     c.execute("""CREATE TABLE IF NOT EXISTS senarai_imam_bilal (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        id SERIAL PRIMARY KEY,
         nama_penuh TEXT UNIQUE NOT NULL,
         no_kp TEXT,
         no_telefon TEXT,
         jawatan_utama TEXT NOT NULL DEFAULT 'Imam Rawatib',
         nama_bank TEXT,
         no_akaun TEXT,
-        kadar_sewaktu_lalai REAL NOT NULL DEFAULT 10.0,
-        elaun_tetap_lalai REAL NOT NULL DEFAULT 0.0,
+        kadar_sewaktu_lalai DOUBLE PRECISION NOT NULL DEFAULT 10.0,
+        elaun_tetap_lalai DOUBLE PRECISION NOT NULL DEFAULT 0.0,
         status TEXT NOT NULL DEFAULT 'Aktif',
         dicipta_oleh TEXT,
         dicipta_pada TEXT
@@ -331,22 +351,22 @@ def init_db():
 
     c.execute("SELECT COUNT(*) FROM senarai_imam_bilal")
     if c.fetchone()[0] == 0:
-        c.execute("""INSERT OR IGNORE INTO senarai_imam_bilal
+        c.execute("""INSERT INTO senarai_imam_bilal
             (nama_penuh, no_kp, no_telefon, jawatan_utama, nama_bank, no_akaun, kadar_sewaktu_lalai, elaun_tetap_lalai, status, dicipta_oleh, dicipta_pada)
-            VALUES ('Tuan Hj Abu Talip', '-', '-', 'Imam Rawatib', '-', '-', 10.0, 0.0, 'Aktif', 'Sistem', ?)""",
+            VALUES ('Tuan Hj Abu Talip', '-', '-', 'Imam Rawatib', '-', '-', 10.0, 0.0, 'Aktif', 'Sistem', %s) ON CONFLICT DO NOTHING""",
             (masa_sekarang().strftime("%Y-%m-%d %H:%M:%S"),))
 
     # 10. Rekod Kiraan Elaun Imam, Bilal & Siak Table
     c.execute("""CREATE TABLE IF NOT EXISTS rekod_elaun (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        id SERIAL PRIMARY KEY,
         tarikh_rekod TEXT NOT NULL,
         bulan_elaun TEXT NOT NULL,
         nama_penerima TEXT NOT NULL,
         jawatan_tugas TEXT NOT NULL,
         bilangan_waktu INTEGER NOT NULL DEFAULT 0,
-        kadar_sewaktu REAL NOT NULL DEFAULT 0.0,
-        elaun_tetap REAL NOT NULL DEFAULT 0.0,
-        jumlah_elaun REAL NOT NULL DEFAULT 0.0,
+        kadar_sewaktu DOUBLE PRECISION NOT NULL DEFAULT 0.0,
+        elaun_tetap DOUBLE PRECISION NOT NULL DEFAULT 0.0,
+        jumlah_elaun DOUBLE PRECISION NOT NULL DEFAULT 0.0,
         catatan TEXT,
         no_baucar_pv TEXT,
         dicipta_oleh TEXT NOT NULL,
@@ -355,7 +375,7 @@ def init_db():
 
     # 11. Rekod Kehadiran Harian Imam / Bilal
     c.execute("""CREATE TABLE IF NOT EXISTS kehadiran_imam (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        id SERIAL PRIMARY KEY,
         bulan_tahun TEXT NOT NULL,
         tarikh TEXT NOT NULL,
         nama_pegawai TEXT NOT NULL,
@@ -374,7 +394,7 @@ def init_db():
 
     # 12. Audit Log Table
     c.execute("""CREATE TABLE IF NOT EXISTS audit_log (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        id SERIAL PRIMARY KEY,
         tarikh_masa TEXT NOT NULL,
         pengguna TEXT NOT NULL,
         tindakan TEXT NOT NULL,
@@ -391,12 +411,12 @@ def init_db():
         thn_p = p_tarikh[:4]
         bln_p = p_tarikh[:7]
         butiran_lejar = f"{p_penerima} - {p_but}" + (f" (Ruj: {p_ruj})" if p_ruj else "")
-        c.execute("INSERT OR IGNORE INTO tahun_kewangan (tahun, status) VALUES (?, 'Buka')", (thn_p,))
+        c.execute("INSERT INTO tahun_kewangan (tahun, status) VALUES (%s, 'Buka') ON CONFLICT DO NOTHING", (thn_p,))
         c.execute("""INSERT INTO urusniaga (tarikh, bulan_tahun, jenis, kategori, butiran, amaun, no_baucar, dicipta_oleh, dicipta_pada)
-                     VALUES (?, ?, 'Perbelanjaan (Keluar)', ?, ?, ?, ?, ?, ?)""",
+                     VALUES (%s, %s, 'Perbelanjaan (Keluar)', %s, %s, %s, %s, %s, %s) RETURNING id""",
                   (p_tarikh, bln_p, p_kat, butiran_lejar, float(p_amaun), p_no, p_pencipta, p_sah_pada or masa_sekarang().strftime("%Y-%m-%d %H:%M:%S")))
-        trx_baru_id = c.lastrowid
-        c.execute("UPDATE payment_vouchers SET status = 'Direkod ke Lejar', urusniaga_id = ? WHERE id = ?", (trx_baru_id, p_id))
+        trx_baru_id = c.fetchone()[0]
+        c.execute("UPDATE payment_vouchers SET status = 'Direkod ke Lejar', urusniaga_id = %s WHERE id = %s", (trx_baru_id, p_id))
 
     conn.commit()
     conn.close()
@@ -405,7 +425,7 @@ def log_audit(pengguna, tindakan, butiran):
     conn = get_db_connection()
     c = conn.cursor()
     kini = masa_sekarang().strftime("%Y-%m-%d %H:%M:%S")
-    c.execute("INSERT INTO audit_log (tarikh_masa, pengguna, tindakan, butiran) VALUES (?, ?, ?, ?)",
+    c.execute("INSERT INTO audit_log (tarikh_masa, pengguna, tindakan, butiran) VALUES (%s, %s, %s, %s)",
               (kini, pengguna, tindakan, butiran))
     conn.commit()
     conn.close()
@@ -415,7 +435,7 @@ def check_boleh_ubah_data(peranan):
         return True
     conn = get_db_connection()
     c = conn.cursor()
-    c.execute("SELECT boleh_ubah_data FROM jawatan WHERE nama_jawatan = ?", (peranan,))
+    c.execute("SELECT boleh_ubah_data FROM jawatan WHERE nama_jawatan = %s", (peranan,))
     row = c.fetchone()
     conn.close()
     if row is not None:
@@ -433,7 +453,7 @@ def check_boleh_tanda_kehadiran(peranan):
         return True
     conn = get_db_connection()
     c = conn.cursor()
-    c.execute("SELECT boleh_tanda_kehadiran FROM jawatan WHERE nama_jawatan = ?", (peranan,))
+    c.execute("SELECT boleh_tanda_kehadiran FROM jawatan WHERE nama_jawatan = %s", (peranan,))
     row = c.fetchone()
     conn.close()
     if row is not None:
@@ -459,7 +479,7 @@ def get_senarai_jawatan():
 def get_tahun_status(tahun):
     conn = get_db_connection()
     c = conn.cursor()
-    c.execute("SELECT status FROM tahun_kewangan WHERE tahun = ?", (str(tahun),))
+    c.execute("SELECT status FROM tahun_kewangan WHERE tahun = %s", (str(tahun),))
     row = c.fetchone()
     conn.close()
     return row[0] if row else 'Buka'
@@ -485,17 +505,17 @@ def get_maklumat_surau():
 def dapatkan_ringkasan_kewangan(conn, mod="keseluruhan", tahun=None, bulan_tahun=None):
     """Mengira kedudukan kewangan secara seragam di seluruh sistem."""
     c = conn.cursor()
-    amt_sql = "COALESCE(SUM(CAST(REPLACE(TRIM(CAST(amaun AS TEXT)), ',', '') AS REAL)), 0.0)"
+    amt_sql = "COALESCE(SUM(CAST(REPLACE(TRIM(CAST(amaun AS TEXT)), ',', '') AS DOUBLE PRECISION)), 0.0)"
 
     if mod == "bulanan" and bulan_tahun:
-        where_lejar = "WHERE COALESCE(NULLIF(TRIM(bulan_tahun), ''), SUBSTR(TRIM(tarikh), 1, 7)) = ?"
+        where_lejar = "WHERE COALESCE(NULLIF(TRIM(bulan_tahun), ''), SUBSTR(TRIM(tarikh), 1, 7)) = %s"
         params_lejar = (bulan_tahun,)
-        where_sebelum = "WHERE COALESCE(NULLIF(TRIM(bulan_tahun), ''), SUBSTR(TRIM(tarikh), 1, 7)) < ?"
+        where_sebelum = "WHERE COALESCE(NULLIF(TRIM(bulan_tahun), ''), SUBSTR(TRIM(tarikh), 1, 7)) < %s"
         params_sebelum = (bulan_tahun,)
     elif mod == "tahunan" and tahun:
-        where_lejar = "WHERE SUBSTR(COALESCE(NULLIF(TRIM(bulan_tahun), ''), TRIM(tarikh)), 1, 4) = ?"
+        where_lejar = "WHERE SUBSTR(COALESCE(NULLIF(TRIM(bulan_tahun), ''), TRIM(tarikh)), 1, 4) = %s"
         params_lejar = (str(tahun),)
-        where_sebelum = "WHERE SUBSTR(COALESCE(NULLIF(TRIM(bulan_tahun), ''), TRIM(tarikh)), 1, 4) < ?"
+        where_sebelum = "WHERE SUBSTR(COALESCE(NULLIF(TRIM(bulan_tahun), ''), TRIM(tarikh)), 1, 4) < %s"
         params_sebelum = (str(tahun),)
     else:
         where_lejar = "WHERE 1=1"
@@ -505,16 +525,16 @@ def dapatkan_ringkasan_kewangan(conn, mod="keseluruhan", tahun=None, bulan_tahun
 
     baki_bawa_hadapan = 0.0
     if where_sebelum:
-        c.execute(f"SELECT {amt_sql} FROM urusniaga {where_sebelum} AND LOWER(TRIM(jenis)) LIKE '%masuk%'", params_sebelum)
+        c.execute(f"SELECT {amt_sql} FROM urusniaga {where_sebelum} AND LOWER(TRIM(jenis)) LIKE '%%masuk%%'", params_sebelum)
         prev_in = float(c.fetchone()[0] or 0.0)
-        c.execute(f"SELECT {amt_sql} FROM urusniaga {where_sebelum} AND LOWER(TRIM(jenis)) LIKE '%keluar%'", params_sebelum)
+        c.execute(f"SELECT {amt_sql} FROM urusniaga {where_sebelum} AND LOWER(TRIM(jenis)) LIKE '%%keluar%%'", params_sebelum)
         prev_out = float(c.fetchone()[0] or 0.0)
         baki_bawa_hadapan = prev_in - prev_out
 
-    c.execute(f"SELECT {amt_sql} FROM urusniaga {where_lejar} AND LOWER(TRIM(jenis)) LIKE '%masuk%'", params_lejar)
+    c.execute(f"SELECT {amt_sql} FROM urusniaga {where_lejar} AND LOWER(TRIM(jenis)) LIKE '%%masuk%%'", params_lejar)
     jumlah_masuk = float(c.fetchone()[0] or 0.0)
 
-    c.execute(f"SELECT {amt_sql} FROM urusniaga {where_lejar} AND LOWER(TRIM(jenis)) LIKE '%keluar%'", params_lejar)
+    c.execute(f"SELECT {amt_sql} FROM urusniaga {where_lejar} AND LOWER(TRIM(jenis)) LIKE '%%keluar%%'", params_lejar)
     jumlah_keluar = float(c.fetchone()[0] or 0.0)
 
     baki_lejar_tempoh = jumlah_masuk - jumlah_keluar
@@ -524,13 +544,13 @@ def dapatkan_ringkasan_kewangan(conn, mod="keseluruhan", tahun=None, bulan_tahun
         c.execute(f"""
             SELECT {amt_sql} FROM payment_vouchers
             WHERE status = 'Diluluskan' AND urusniaga_id IS NULL
-              AND SUBSTR(TRIM(tarikh_baucar), 1, 7) = ?
+              AND SUBSTR(TRIM(tarikh_baucar), 1, 7) = %s
         """, (bulan_tahun,))
     elif mod == "tahunan" and tahun:
         c.execute(f"""
             SELECT {amt_sql} FROM payment_vouchers
             WHERE status = 'Diluluskan' AND urusniaga_id IS NULL
-              AND SUBSTR(TRIM(tarikh_baucar), 1, 4) = ?
+              AND SUBSTR(TRIM(tarikh_baucar), 1, 4) = %s
         """, (str(tahun),))
     else:
         c.execute(f"""
@@ -544,14 +564,14 @@ def dapatkan_ringkasan_kewangan(conn, mod="keseluruhan", tahun=None, bulan_tahun
             SELECT {amt_sql} FROM tuntutan
             WHERE status = 'Diluluskan' AND urusniaga_id IS NULL
               AND (no_baucar_pv IS NULL OR TRIM(no_baucar_pv) = '')
-              AND SUBSTR(TRIM(tarikh_tuntutan), 1, 7) = ?
+              AND SUBSTR(TRIM(tarikh_tuntutan), 1, 7) = %s
         """, (bulan_tahun,))
     elif mod == "tahunan" and tahun:
         c.execute(f"""
             SELECT {amt_sql} FROM tuntutan
             WHERE status = 'Diluluskan' AND urusniaga_id IS NULL
               AND (no_baucar_pv IS NULL OR TRIM(no_baucar_pv) = '')
-              AND SUBSTR(TRIM(tarikh_tuntutan), 1, 4) = ?
+              AND SUBSTR(TRIM(tarikh_tuntutan), 1, 4) = %s
         """, (str(tahun),))
     else:
         c.execute(f"""
@@ -583,7 +603,7 @@ def jana_no_baucar_seterusnya(tahun_str=None):
     conn = get_db_connection()
     c = conn.cursor()
     prefix = f"PV-{tahun_str}-"
-    c.execute("SELECT no_baucar FROM payment_vouchers WHERE no_baucar LIKE ?", (f"{prefix}%",))
+    c.execute("SELECT no_baucar FROM payment_vouchers WHERE no_baucar LIKE %s", (f"{prefix}%",))
     rows = c.fetchall()
     conn.close()
     max_seq = 0
@@ -603,7 +623,7 @@ def jana_no_tuntutan_seterusnya(tahun_str=None):
     conn = get_db_connection()
     c = conn.cursor()
     prefix = f"TNT-{tahun_str}-"
-    c.execute("SELECT no_tuntutan FROM tuntutan WHERE no_tuntutan LIKE ?", (f"{prefix}%",))
+    c.execute("SELECT no_tuntutan FROM tuntutan WHERE no_tuntutan LIKE %s", (f"{prefix}%",))
     rows = c.fetchall()
     conn.close()
     max_seq = 0
@@ -625,14 +645,15 @@ def reset_database_kecuali_pengguna(jadual_pengguna="users"):
     nama_surau_asal = row_tetapan[0] if row_tetapan and row_tetapan[0] else "Surau An Najdah"
     alamat_surau_asal = row_tetapan[1] if row_tetapan and row_tetapan[1] else ""
 
-    c.execute("SELECT name FROM sqlite_master WHERE type='table';")
+    c.execute("""
+        SELECT tablename FROM pg_tables
+        WHERE schemaname = 'public'
+    """)
     semua_jadual = [row[0] for row in c.fetchall()]
 
     for jadual in semua_jadual:
-        if jadual not in (jadual_pengguna, "senarai_imam_bilal", "sqlite_sequence"):
-            c.execute(f"DELETE FROM {jadual};")
-            if "sqlite_sequence" in semua_jadual:
-                c.execute("DELETE FROM sqlite_sequence WHERE name = ?;", (jadual,))
+        if jadual not in (jadual_pengguna, "senarai_imam_bilal"):
+            c.execute(f'TRUNCATE TABLE "{jadual}" RESTART IDENTITY;')
 
     conn.commit()
     conn.close()
@@ -642,17 +663,13 @@ def reset_database_kecuali_pengguna(jadual_pengguna="users"):
     conn = get_db_connection()
     c = conn.cursor()
     c.execute(
-        "UPDATE tetapan SET nama_surau = ?, alamat_surau = ? WHERE id = 1",
+        "UPDATE tetapan SET nama_surau = %s, alamat_surau = %s WHERE id = 1",
         (nama_surau_asal, alamat_surau_asal)
     )
     conn.commit()
     conn.close()
 
-    if os.path.isdir(UPLOAD_DIR_TUNTUTAN):
-        for nama_fail in os.listdir(UPLOAD_DIR_TUNTUTAN):
-            laluan_fail = os.path.join(UPLOAD_DIR_TUNTUTAN, nama_fail)
-            if os.path.isfile(laluan_fail):
-                os.remove(laluan_fail)
+    delete_all_lampiran_resit()
 
 init_db()
 
@@ -1269,8 +1286,8 @@ def paparan_modul_elaun_imam_bilal(user, nama_surau, alamat_surau=""):
                     SELECT r.no_baucar_pv, pv.status
                     FROM rekod_elaun r
                     JOIN payment_vouchers pv ON r.no_baucar_pv = pv.no_baucar
-                    WHERE r.bulan_elaun = ? AND LOWER(TRIM(r.nama_penerima)) = LOWER(?)
-                      AND r.jawatan_tugas = ?
+                    WHERE r.bulan_elaun = %s AND LOWER(TRIM(r.nama_penerima)) = LOWER(%s)
+                      AND r.jawatan_tugas = %s
                       AND pv.status IN ('Diluluskan', 'Direkod ke Lejar')
                     LIMIT 1
                 """, (bulan_clean, nama_clean, jawatan_att))
@@ -1294,7 +1311,7 @@ def paparan_modul_elaun_imam_bilal(user, nama_surau, alamat_surau=""):
                 c.execute("""
                     SELECT tarikh, subuh, zohor, asar, maghrib, isyak, solat_pilihan_json
                     FROM kehadiran_imam
-                    WHERE bulan_tahun = ? AND LOWER(TRIM(nama_pegawai)) = LOWER(?) AND jawatan_tugas = ?
+                    WHERE bulan_tahun = %s AND LOWER(TRIM(nama_pegawai)) = LOWER(%s) AND jawatan_tugas = %s
                 """, (bulan_clean, nama_clean, jawatan_att))
                 db_att_rows = c.fetchall()
 
@@ -1419,7 +1436,7 @@ def paparan_modul_elaun_imam_bilal(user, nama_surau, alamat_surau=""):
                                     INSERT INTO kehadiran_imam
                                         (bulan_tahun, tarikh, nama_pegawai, jawatan_tugas, subuh, zohor, asar, maghrib, isyak,
                                          solat_pilihan_json, jumlah_waktu_hari, dikemaskini_oleh, dikemaskini_pada)
-                                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                                     ON CONFLICT(tarikh, nama_pegawai, jawatan_tugas) DO UPDATE SET
                                         subuh=excluded.subuh,
                                         zohor=excluded.zohor,
@@ -1438,7 +1455,7 @@ def paparan_modul_elaun_imam_bilal(user, nama_surau, alamat_surau=""):
                             else:
                                 c.execute("""
                                     DELETE FROM kehadiran_imam
-                                    WHERE tarikh = ? AND LOWER(TRIM(nama_pegawai)) = LOWER(?) AND jawatan_tugas = ?
+                                    WHERE tarikh = %s AND LOWER(TRIM(nama_pegawai)) = LOWER(%s) AND jawatan_tugas = %s
                                 """, (t_iso_save, nama_clean, jawatan_att))
 
                         conn.commit()
@@ -1484,7 +1501,7 @@ def paparan_modul_elaun_imam_bilal(user, nama_surau, alamat_surau=""):
             c.execute("""
                 SELECT COALESCE(SUM(jumlah_waktu_hari), 0)
                 FROM kehadiran_imam
-                WHERE bulan_tahun = ? AND LOWER(TRIM(nama_pegawai)) = LOWER(?) AND jawatan_tugas = ?
+                WHERE bulan_tahun = %s AND LOWER(TRIM(nama_pegawai)) = LOWER(%s) AND jawatan_tugas = %s
             """, (bulan_elaun.strip(), nama_penerima.strip(), jawatan_tugas))
             auto_waktu_db = int(c.fetchone()[0] or 0)
 
@@ -1573,7 +1590,7 @@ def paparan_modul_elaun_imam_bilal(user, nama_surau, alamat_surau=""):
                                 no_pv_dijana = jana_no_baucar_seterusnya(thn_el)
                                 c.execute("""INSERT INTO payment_vouchers
                                     (no_baucar, tarikh_baucar, nama_penerima, no_rujukan, kategori, butiran, amaun, kaedah_bayaran, status, dicipta_oleh, dicipta_pada)
-                                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'Menunggu Kelulusan', ?, ?)""",
+                                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, 'Menunggu Kelulusan', %s, %s)""",
                                     (no_pv_dijana, tarikh_elaun.strftime("%Y-%m-%d"), nama_penerima.strip(),
                                      f"ELAUN-{bulan_elaun.strip()}", kat_pv_elaun, butiran_ringkas,
                                      jumlah_keseluruhan, kaedah_pv_elaun, user['nama_penuh'], kini_el))
@@ -1581,7 +1598,7 @@ def paparan_modul_elaun_imam_bilal(user, nama_surau, alamat_surau=""):
                             c.execute("""INSERT INTO rekod_elaun
                                 (tarikh_rekod, bulan_elaun, nama_penerima, jawatan_tugas, bilangan_waktu,
                                  kadar_sewaktu, elaun_tetap, jumlah_elaun, catatan, no_baucar_pv, dicipta_oleh, dicipta_pada)
-                                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
                                 (tarikh_elaun.strftime("%Y-%m-%d"), bulan_elaun.strip(), nama_penerima.strip(),
                                  jawatan_tugas, int(bil_waktu), float(kadar_sewaktu), float(elaun_tetap),
                                  float(jumlah_keseluruhan), catatan_el.strip(), no_pv_dijana, user['nama_penuh'], kini_el))
@@ -1654,7 +1671,7 @@ def paparan_modul_elaun_imam_bilal(user, nama_surau, alamat_surau=""):
                                 c = conn.cursor()
                                 c.execute("""INSERT INTO senarai_imam_bilal
                                     (nama_penuh, no_kp, no_telefon, jawatan_utama, nama_bank, no_akaun, kadar_sewaktu_lalai, elaun_tetap_lalai, status, dicipta_oleh, dicipta_pada)
-                                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
                                     (reg_nama.strip(), reg_nokp.strip() or "-", reg_tel.strip() or "-",
                                      reg_jawatan, reg_bank.strip() or "-", reg_akaun.strip() or "-",
                                      float(reg_kadar), float(reg_tetap), reg_status,
@@ -1663,7 +1680,9 @@ def paparan_modul_elaun_imam_bilal(user, nama_surau, alamat_surau=""):
                                 log_audit(user['nama_penuh'], "DAFTAR IMAM/BILAL", f"Didaftarkan: {reg_nama.strip()} ({reg_jawatan})")
                                 st.success(f"✅ **{reg_nama.strip()}** berjaya didaftarkan ke dalam direktori surau!")
                                 st.rerun()
-                            except sqlite3.IntegrityError:
+                            except DBIntegrityError:
+
+                                conn.rollback()
                                 st.error("Nama ini sudah wujud dalam senarai direktori!")
 
             if not df_all_imam.empty:
@@ -1696,20 +1715,22 @@ def paparan_modul_elaun_imam_bilal(user, nama_surau, alamat_surau=""):
                                     nama_lama = im_t['nama_penuh']
                                     nama_baru_im = up_im_nama.strip()
                                     c.execute("""UPDATE senarai_imam_bilal
-                                        SET nama_penuh=?, no_kp=?, no_telefon=?, jawatan_utama=?, nama_bank=?, no_akaun=?,
-                                            kadar_sewaktu_lalai=?, elaun_tetap_lalai=?, status=?
-                                        WHERE id=?""",
+                                        SET nama_penuh=%s, no_kp=%s, no_telefon=%s, jawatan_utama=%s, nama_bank=%s, no_akaun=%s,
+                                            kadar_sewaktu_lalai=%s, elaun_tetap_lalai=%s, status=%s
+                                        WHERE id=%s""",
                                         (nama_baru_im, up_im_kp.strip(), up_im_tel.strip(), up_im_jwt,
                                          up_im_bank.strip(), up_im_ak.strip(), float(up_im_kadar), float(up_im_tetap),
                                          up_im_st, int(im_t['id'])))
                                     if nama_baru_im != nama_lama:
-                                        c.execute("UPDATE kehadiran_imam SET nama_pegawai = ? WHERE nama_pegawai = ?", (nama_baru_im, nama_lama))
-                                        c.execute("UPDATE rekod_elaun SET nama_penerima = ? WHERE nama_penerima = ?", (nama_baru_im, nama_lama))
+                                        c.execute("UPDATE kehadiran_imam SET nama_pegawai = %s WHERE nama_pegawai = %s", (nama_baru_im, nama_lama))
+                                        c.execute("UPDATE rekod_elaun SET nama_penerima = %s WHERE nama_penerima = %s", (nama_baru_im, nama_lama))
                                     conn.commit()
                                     log_audit(user['nama_penuh'], "KEMASKINI PROFIL IMAM/BILAL", f"Profil #{im_t['id']} ({nama_baru_im}) dikemaskini.")
                                     st.success("Profil berjaya dikemaskini!")
                                     st.rerun()
-                                except sqlite3.IntegrityError:
+                                except DBIntegrityError:
+
+                                    conn.rollback()
                                     st.error("Nama tersebut sudah digunakan oleh rekod lain!")
 
         # Paparan Rekod Individu Mengikut Nama Imam / Bilal Dipilih
@@ -1718,9 +1739,9 @@ def paparan_modul_elaun_imam_bilal(user, nama_surau, alamat_surau=""):
             st.markdown("##### 🗂️ Rekod Individu & Sejarah Bertugas Mengikut Nama")
             pilih_ind = st.selectbox("Pilih Imam / Bilal untuk Lihat Rekod Individu:", df_all_imam['nama_penuh'].tolist(), key="sel_ind_history")
             c = conn.cursor()
-            c.execute("SELECT COALESCE(SUM(jumlah_waktu_hari), 0) FROM kehadiran_imam WHERE nama_pegawai = ?", (pilih_ind,))
+            c.execute("SELECT COALESCE(SUM(jumlah_waktu_hari), 0) FROM kehadiran_imam WHERE nama_pegawai = %s", (pilih_ind,))
             tot_waktu_ind = int(c.fetchone()[0] or 0)
-            c.execute("SELECT COALESCE(SUM(jumlah_elaun), 0.0) FROM rekod_elaun WHERE nama_penerima = ?", (pilih_ind,))
+            c.execute("SELECT COALESCE(SUM(jumlah_elaun), 0.0) FROM rekod_elaun WHERE nama_penerima = %s", (pilih_ind,))
             tot_elaun_ind = float(c.fetchone()[0] or 0.0)
 
             ic_ind1, ic_ind2 = st.columns(2)
@@ -1731,7 +1752,7 @@ def paparan_modul_elaun_imam_bilal(user, nama_surau, alamat_surau=""):
                 """SELECT bulan_elaun AS 'Bulan', jawatan_tugas AS 'Tugas', bilangan_waktu AS 'Waktu',
                           kadar_sewaktu AS 'Kadar (RM)', elaun_tetap AS 'Tetap (RM)', jumlah_elaun AS 'Jumlah (RM)',
                           COALESCE(no_baucar_pv, '-') AS 'No. Baucar PV'
-                   FROM rekod_elaun WHERE nama_penerima = ? ORDER BY id DESC""",
+                   FROM rekod_elaun WHERE nama_penerima = %s ORDER BY id DESC""",
                 conn, params=(pilih_ind,)
             )
             if not df_el_ind.empty:
@@ -1797,7 +1818,7 @@ def paparan_modul_elaun_imam_bilal(user, nama_surau, alamat_surau=""):
                 df_det = pd.read_sql_query(
                     """SELECT tarikh, subuh, zohor, asar, maghrib, isyak, solat_pilihan_json, jumlah_waktu_hari
                        FROM kehadiran_imam
-                       WHERE bulan_tahun = ? AND nama_pegawai = ? AND jawatan_tugas = ?
+                       WHERE bulan_tahun = %s AND nama_pegawai = %s AND jawatan_tugas = %s
                        ORDER BY tarikh ASC""",
                     conn, params=(b_sel, n_sel, j_sel)
                 )
@@ -1935,7 +1956,7 @@ def login_page():
                 if username and password:
                     conn = get_db_connection()
                     c = conn.cursor()
-                    c.execute("SELECT id, username, password_hash, nama_penuh, no_telefon, peranan, status FROM users WHERE username = ?", (username.strip(),))
+                    c.execute("SELECT id, username, password_hash, nama_penuh, no_telefon, peranan, status FROM users WHERE username = %s", (username.strip(),))
                     row = c.fetchone()
                     conn.close()
 
@@ -2010,7 +2031,7 @@ def main_app():
             if pwd_baru and len(pwd_baru.strip()) >= 4:
                 conn = get_db_connection()
                 c = conn.cursor()
-                c.execute("UPDATE users SET password_hash = ? WHERE id = ?", (hash_password(pwd_baru.strip()), user["id"]))
+                c.execute("UPDATE users SET password_hash = %s WHERE id = %s", (hash_password(pwd_baru.strip()), user["id"]))
                 conn.commit()
                 conn.close()
                 log_audit(user["nama_penuh"], "KESELAMATAN", "Kata laluan peribadi dikemaskini via Web.")
@@ -2032,7 +2053,7 @@ def main_app():
                 if nama_baru.strip():
                     conn = get_db_connection()
                     c = conn.cursor()
-                    c.execute("UPDATE tetapan SET nama_surau = ? WHERE id = 1", (nama_baru.strip(),))
+                    c.execute("UPDATE tetapan SET nama_surau = %s WHERE id = 1", (nama_baru.strip(),))
                     conn.commit()
                     conn.close()
                     log_audit(user["nama_penuh"], "KEMASKINI TETAPAN", f"Nama surau ditukar kepada '{nama_baru.strip()}'")
@@ -2089,26 +2110,26 @@ def main_app():
 
         p1, p2, p3 = st.columns([1, 1, 2])
         mod = p1.selectbox("Mod Paparan", ["Bulanan", "Tahunan"])
-        amt_expr = "COALESCE(SUM(CAST(REPLACE(TRIM(CAST(amaun AS TEXT)), ',', '') AS REAL)), 0.0)"
+        amt_expr = "COALESCE(SUM(CAST(REPLACE(TRIM(CAST(amaun AS TEXT)), ',', '') AS DOUBLE PRECISION)), 0.0)"
 
         if mod == "Bulanan":
             period = p2.selectbox("Pilih Bulan", months_list)
-            bln_filter = "COALESCE(NULLIF(TRIM(bulan_tahun), ''), SUBSTR(TRIM(tarikh), 1, 7)) = ?"
-            query_in = f"SELECT {amt_expr} FROM urusniaga WHERE {bln_filter} AND LOWER(TRIM(jenis)) LIKE '%masuk%'"
-            query_out = f"SELECT {amt_expr} FROM urusniaga WHERE {bln_filter} AND LOWER(TRIM(jenis)) LIKE '%keluar%'"
+            bln_filter = "COALESCE(NULLIF(TRIM(bulan_tahun), ''), SUBSTR(TRIM(tarikh), 1, 7)) = %s"
+            query_in = f"SELECT {amt_expr} FROM urusniaga WHERE {bln_filter} AND LOWER(TRIM(jenis)) LIKE '%%masuk%%'"
+            query_out = f"SELECT {amt_expr} FROM urusniaga WHERE {bln_filter} AND LOWER(TRIM(jenis)) LIKE '%%keluar%%'"
             query_cat = f"""SELECT TRIM(kategori) AS kategori, {amt_expr} AS jumlah
                          FROM urusniaga
-                         WHERE {bln_filter} AND LOWER(TRIM(jenis)) LIKE '%keluar%'
+                         WHERE {bln_filter} AND LOWER(TRIM(jenis)) LIKE '%%keluar%%'
                          GROUP BY TRIM(kategori)
                          HAVING jumlah > 0
                          ORDER BY jumlah DESC"""
             query_pv_komitmen = f"""SELECT {amt_expr} FROM payment_vouchers
-                                    WHERE SUBSTR(TRIM(tarikh_baucar), 1, 7) = ?
+                                    WHERE SUBSTR(TRIM(tarikh_baucar), 1, 7) = %s
                                       AND status = 'Diluluskan'
                                       AND urusniaga_id IS NULL"""
             query_pv_komitmen_cat = f"""SELECT TRIM(kategori) AS kategori, {amt_expr} AS jumlah
                                         FROM payment_vouchers
-                                        WHERE SUBSTR(TRIM(tarikh_baucar), 1, 7) = ?
+                                        WHERE SUBSTR(TRIM(tarikh_baucar), 1, 7) = %s
                                           AND status = 'Diluluskan'
                                           AND urusniaga_id IS NULL
                                         GROUP BY TRIM(kategori)
@@ -2117,22 +2138,22 @@ def main_app():
             tahun_semak = period[:4]
         else:
             period = p2.selectbox("Pilih Tahun", years_list)
-            thn_filter = "SUBSTR(TRIM(tarikh), 1, 4) = ?"
-            query_in = f"SELECT {amt_expr} FROM urusniaga WHERE {thn_filter} AND LOWER(TRIM(jenis)) LIKE '%masuk%'"
-            query_out = f"SELECT {amt_expr} FROM urusniaga WHERE {thn_filter} AND LOWER(TRIM(jenis)) LIKE '%keluar%'"
+            thn_filter = "SUBSTR(TRIM(tarikh), 1, 4) = %s"
+            query_in = f"SELECT {amt_expr} FROM urusniaga WHERE {thn_filter} AND LOWER(TRIM(jenis)) LIKE '%%masuk%%'"
+            query_out = f"SELECT {amt_expr} FROM urusniaga WHERE {thn_filter} AND LOWER(TRIM(jenis)) LIKE '%%keluar%%'"
             query_cat = f"""SELECT TRIM(kategori) AS kategori, {amt_expr} AS jumlah
                          FROM urusniaga
-                         WHERE {thn_filter} AND LOWER(TRIM(jenis)) LIKE '%keluar%'
+                         WHERE {thn_filter} AND LOWER(TRIM(jenis)) LIKE '%%keluar%%'
                          GROUP BY TRIM(kategori)
                          HAVING jumlah > 0
                          ORDER BY jumlah DESC"""
             query_pv_komitmen = f"""SELECT {amt_expr} FROM payment_vouchers
-                                    WHERE SUBSTR(TRIM(tarikh_baucar), 1, 4) = ?
+                                    WHERE SUBSTR(TRIM(tarikh_baucar), 1, 4) = %s
                                       AND status = 'Diluluskan'
                                       AND urusniaga_id IS NULL"""
             query_pv_komitmen_cat = f"""SELECT TRIM(kategori) AS kategori, {amt_expr} AS jumlah
                                         FROM payment_vouchers
-                                        WHERE SUBSTR(TRIM(tarikh_baucar), 1, 4) = ?
+                                        WHERE SUBSTR(TRIM(tarikh_baucar), 1, 4) = %s
                                           AND status = 'Diluluskan'
                                           AND urusniaga_id IS NULL
                                         GROUP BY TRIM(kategori)
@@ -2167,7 +2188,7 @@ def main_app():
             f"""SELECT COALESCE(NULLIF(TRIM(bulan_tahun), ''), SUBSTR(TRIM(tarikh), 1, 7)) AS bulan,
                        {amt_expr} AS penerimaan
                 FROM urusniaga
-                WHERE SUBSTR(TRIM(tarikh), 1, 4) = ? AND LOWER(TRIM(jenis)) LIKE '%masuk%'
+                WHERE SUBSTR(TRIM(tarikh), 1, 4) = %s AND LOWER(TRIM(jenis)) LIKE '%%masuk%%'
                 GROUP BY bulan ORDER BY bulan ASC""",
             conn, params=(tahun_semak,)
         )
@@ -2175,7 +2196,7 @@ def main_app():
             f"""SELECT COALESCE(NULLIF(TRIM(bulan_tahun), ''), SUBSTR(TRIM(tarikh), 1, 7)) AS bulan,
                        {amt_expr} AS perbelanjaan_lejar
                 FROM urusniaga
-                WHERE SUBSTR(TRIM(tarikh), 1, 4) = ? AND LOWER(TRIM(jenis)) LIKE '%keluar%'
+                WHERE SUBSTR(TRIM(tarikh), 1, 4) = %s AND LOWER(TRIM(jenis)) LIKE '%%keluar%%'
                 GROUP BY bulan ORDER BY bulan ASC""",
             conn, params=(tahun_semak,)
         )
@@ -2183,7 +2204,7 @@ def main_app():
             f"""SELECT SUBSTR(TRIM(tarikh_baucar), 1, 7) AS bulan,
                        {amt_expr} AS baucar_lulus_belum_lejar
                 FROM payment_vouchers
-                WHERE SUBSTR(TRIM(tarikh_baucar), 1, 4) = ?
+                WHERE SUBSTR(TRIM(tarikh_baucar), 1, 4) = %s
                   AND status = 'Diluluskan' AND urusniaga_id IS NULL
                 GROUP BY bulan ORDER BY bulan ASC""",
             conn, params=(tahun_semak,)
@@ -2406,13 +2427,15 @@ def main_app():
                                 try:
                                     c.execute("""INSERT INTO payment_vouchers 
                                         (no_baucar, tarikh_baucar, nama_penerima, no_rujukan, kategori, butiran, amaun, kaedah_bayaran, status, dicipta_oleh, dicipta_pada)
-                                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'Menunggu Kelulusan', ?, ?)""",
+                                        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, 'Menunggu Kelulusan', %s, %s)""",
                                         (serial_final, pv_tarikh.strftime("%Y-%m-%d"), pv_penerima.strip(), pv_rujukan.strip(),
                                          pv_kategori, pv_butiran.strip(), pv_amaun, pv_kaedah, user['nama_penuh'], kini_str))
                                     conn.commit()
                                     inserted = True
                                     break
-                                except sqlite3.IntegrityError:
+                                except DBIntegrityError:
+
+                                    conn.rollback()
                                     prefix = f"PV-{thn_pv}-"
                                     seq_num = int(serial_final.replace(prefix, "")) + 1
                                     serial_final = f"{prefix}{seq_num:04d}"
@@ -2440,10 +2463,10 @@ def main_app():
                       FROM payment_vouchers WHERE 1=1"""
             p_pv = []
             if pilih_status_pv != "Semua Status":
-                q_pv += " AND status = ?"
+                q_pv += " AND status = %s"
                 p_pv.append(pilih_status_pv)
             if cari_pv.strip():
-                q_pv += " AND (LOWER(no_baucar) LIKE ? OR LOWER(nama_penerima) LIKE ? OR LOWER(butiran) LIKE ?)"
+                q_pv += " AND (LOWER(no_baucar) LIKE %s OR LOWER(nama_penerima) LIKE %s OR LOWER(butiran) LIKE %s)"
                 kw = f"%{cari_pv.strip().lower()}%"
                 p_pv.extend([kw, kw, kw])
             q_pv += " ORDER BY id DESC"
@@ -2493,7 +2516,7 @@ def main_app():
                                     kaedah_bayaran, status, dicipta_oleh, dicipta_pada, disahkan_oleh, jawatan_pengesah,
                                     disahkan_pada, catatan_pengesah, sebab_mohon_edit, dimohon_edit_oleh, dimohon_edit_pada,
                                     kebenaran_edit_oleh, kebenaran_edit_pada, urusniaga_id
-                             FROM payment_vouchers WHERE id = ?""", (chosen_pv_id,))
+                             FROM payment_vouchers WHERE id = %s""", (chosen_pv_id,))
                 pv_rec = c.fetchone()
 
                 if pv_rec:
@@ -2551,23 +2574,23 @@ def main_app():
                                         f" (Ruj: {pv_dict['no_rujukan']})" if pv_dict['no_rujukan'] else ""
                                     )
 
-                                    c.execute("INSERT OR IGNORE INTO tahun_kewangan (tahun, status) VALUES (?, 'Buka')", (thn_pv_app,))
+                                    c.execute("INSERT INTO tahun_kewangan (tahun, status) VALUES (%s, 'Buka') ON CONFLICT DO NOTHING", (thn_pv_app,))
 
                                     if pv_dict['urusniaga_id']:
-                                        c.execute("""UPDATE urusniaga SET tarikh=?, bulan_tahun=?, kategori=?, butiran=?, amaun=?,
-                                                     dikemaskini_oleh=?, dikemaskini_pada=? WHERE id=?""",
+                                        c.execute("""UPDATE urusniaga SET tarikh=%s, bulan_tahun=%s, kategori=%s, butiran=%s, amaun=%s,
+                                                     dikemaskini_oleh=%s, dikemaskini_pada=%s WHERE id=%s""",
                                                   (pv_dict['tarikh_baucar'], bln_pv_app, pv_dict['kategori'], butiran_lejar_auto,
                                                    pv_dict['amaun'], user['nama_penuh'], kini_app, pv_dict['urusniaga_id']))
                                         new_trx_id = pv_dict['urusniaga_id']
                                     else:
                                         c.execute("""INSERT INTO urusniaga (tarikh, bulan_tahun, jenis, kategori, butiran, amaun, no_baucar, dicipta_oleh, dicipta_pada)
-                                                     VALUES (?, ?, 'Perbelanjaan (Keluar)', ?, ?, ?, ?, ?, ?)""",
+                                                     VALUES (%s, %s, 'Perbelanjaan (Keluar)', %s, %s, %s, %s, %s, %s) RETURNING id""",
                                                   (pv_dict['tarikh_baucar'], bln_pv_app, pv_dict['kategori'], butiran_lejar_auto,
                                                    pv_dict['amaun'], pv_dict['no_baucar'], pv_dict['dicipta_oleh'], kini_app))
-                                        new_trx_id = c.lastrowid
+                                        new_trx_id = c.fetchone()[0]
 
-                                    c.execute("""UPDATE payment_vouchers SET status = 'Direkod ke Lejar', disahkan_oleh = ?, jawatan_pengesah = ?,
-                                                 disahkan_pada = ?, catatan_pengesah = ?, urusniaga_id = ? WHERE id = ?""",
+                                    c.execute("""UPDATE payment_vouchers SET status = 'Direkod ke Lejar', disahkan_oleh = %s, jawatan_pengesah = %s,
+                                                 disahkan_pada = %s, catatan_pengesah = %s, urusniaga_id = %s WHERE id = %s""",
                                               (user['nama_penuh'], user['peranan'], kini_app, catatan_lulus.strip(), new_trx_id, chosen_pv_id))
                                     conn.commit()
                                     log_audit(
@@ -2583,8 +2606,8 @@ def main_app():
                                     st.error("Sila masukkan sebab penolakan pada ruangan catatan di atas.")
                                 else:
                                     kini_rej = masa_sekarang().strftime("%Y-%m-%d %H:%M:%S")
-                                    c.execute("""UPDATE payment_vouchers SET status = 'Ditolak', disahkan_oleh = ?, jawatan_pengesah = ?,
-                                                 disahkan_pada = ?, catatan_pengesah = ? WHERE id = ?""",
+                                    c.execute("""UPDATE payment_vouchers SET status = 'Ditolak', disahkan_oleh = %s, jawatan_pengesah = %s,
+                                                 disahkan_pada = %s, catatan_pengesah = %s WHERE id = %s""",
                                               (user['nama_penuh'], user['peranan'], kini_rej, catatan_lulus.strip(), chosen_pv_id))
                                     conn.commit()
                                     log_audit(user['nama_penuh'], "TOLAK BAUCAR BAYARAN", f"{pv_dict['no_baucar']} ditolak oleh {user['peranan']}. Sebab: {catatan_lulus.strip()}")
@@ -2623,8 +2646,8 @@ def main_app():
                                 c_btn1, c_btn2 = st.columns(2)
                                 if c_btn1.button("💾 Simpan Kemaskini Draf Baucar", type="primary", key=f"btn_save_draft_pv_{chosen_pv_id}", use_container_width=True):
                                     kini_ed = masa_sekarang().strftime("%Y-%m-%d %H:%M:%S")
-                                    c.execute("""UPDATE payment_vouchers SET tarikh_baucar=?, nama_penerima=?, no_rujukan=?, kategori=?,
-                                                 butiran=?, amaun=?, kaedah_bayaran=?, dikemaskini_oleh=?, dikemaskini_pada=? WHERE id=?""",
+                                    c.execute("""UPDATE payment_vouchers SET tarikh_baucar=%s, nama_penerima=%s, no_rujukan=%s, kategori=%s,
+                                                 butiran=%s, amaun=%s, kaedah_bayaran=%s, dikemaskini_oleh=%s, dikemaskini_pada=%s WHERE id=%s""",
                                               (ed_tarikh.strftime("%Y-%m-%d"), ed_penerima.strip(), ed_rujukan.strip(), ed_kat,
                                                ed_butiran.strip(), ed_amaun, ed_kaedah, user['nama_penuh'], kini_ed, chosen_pv_id))
                                     conn.commit()
@@ -2662,7 +2685,7 @@ def main_app():
                                         else:
                                             kini_req = masa_sekarang().strftime("%Y-%m-%d %H:%M:%S")
                                             c.execute("""UPDATE payment_vouchers SET status = 'Menunggu Kebenaran Edit',
-                                                         sebab_mohon_edit = ?, dimohon_edit_oleh = ?, dimohon_edit_pada = ? WHERE id = ?""",
+                                                         sebab_mohon_edit = %s, dimohon_edit_oleh = %s, dimohon_edit_pada = %s WHERE id = %s""",
                                                       (sebab_edit.strip(), user['nama_penuh'], kini_req, chosen_pv_id))
                                             conn.commit()
                                             log_audit(user['nama_penuh'], "MOHON KEBENARAN EDIT BAUCAR", f"{pv_dict['no_baucar']} | Sebab: {sebab_edit.strip()}")
@@ -2684,7 +2707,7 @@ def main_app():
                             if ke1.button("✅ Beri Kebenaran Edit Baucar", type="primary", use_container_width=True, key=f"btn_grant_edit_{chosen_pv_id}"):
                                 kini_grant = masa_sekarang().strftime("%Y-%m-%d %H:%M:%S")
                                 c.execute("""UPDATE payment_vouchers SET status = 'Dibenarkan Edit',
-                                             kebenaran_edit_oleh = ?, kebenaran_edit_pada = ? WHERE id = ?""",
+                                             kebenaran_edit_oleh = %s, kebenaran_edit_pada = %s WHERE id = %s""",
                                           (f"{user['nama_penuh']} ({user['peranan']})", kini_grant, chosen_pv_id))
                                 conn.commit()
                                 log_audit(user['nama_penuh'], "BENARKAN EDIT BAUCAR", f"Kebenaran edit diberikan bagi {pv_dict['no_baucar']} oleh {user['peranan']}.")
@@ -2693,7 +2716,7 @@ def main_app():
 
                             if ke2.button("❌ Tolak Permohonan Edit", type="secondary", use_container_width=True, key=f"btn_deny_edit_{chosen_pv_id}"):
                                 restore_st = 'Direkod ke Lejar' if pv_dict['urusniaga_id'] else 'Diluluskan'
-                                c.execute("UPDATE payment_vouchers SET status = ? WHERE id = ?", (restore_st, chosen_pv_id))
+                                c.execute("UPDATE payment_vouchers SET status = %s WHERE id = %s", (restore_st, chosen_pv_id))
                                 conn.commit()
                                 log_audit(user['nama_penuh'], "TOLAK KEBENARAN EDIT BAUCAR", f"Permohonan edit bagi {pv_dict['no_baucar']} ditolak oleh {user['peranan']}.")
                                 st.warning("Permohonan kebenaran edit ditolak. Status asal baucar dikekalkan.")
@@ -2733,17 +2756,17 @@ def main_app():
                                     e_btn1, e_btn2 = st.columns(2)
                                     if e_btn1.button("💾 Simpan Pindaan & Hantar Semula untuk Pengesahan", type="primary", key=f"btn_save_approved_edit_{chosen_pv_id}", use_container_width=True):
                                         kini_ep = masa_sekarang().strftime("%Y-%m-%d %H:%M:%S")
-                                        c.execute("""UPDATE payment_vouchers SET tarikh_baucar=?, nama_penerima=?, no_rujukan=?, kategori=?,
-                                                     butiran=?, amaun=?, kaedah_bayaran=?, status='Menunggu Kelulusan',
+                                        c.execute("""UPDATE payment_vouchers SET tarikh_baucar=%s, nama_penerima=%s, no_rujukan=%s, kategori=%s,
+                                                     butiran=%s, amaun=%s, kaedah_bayaran=%s, status='Menunggu Kelulusan',
                                                      disahkan_oleh=NULL, jawatan_pengesah=NULL, disahkan_pada=NULL,
-                                                     dikemaskini_oleh=?, dikemaskini_pada=? WHERE id=?""",
+                                                     dikemaskini_oleh=%s, dikemaskini_pada=%s WHERE id=%s""",
                                                   (ep_tarikh.strftime("%Y-%m-%d"), ep_penerima.strip(), ep_rujukan.strip(), ep_kat,
                                                    ep_butiran.strip(), ep_amaun, ep_kaedah, user['nama_penuh'], kini_ep, chosen_pv_id))
 
                                         if pv_dict['urusniaga_id']:
                                             butiran_lejar_baru = f"{ep_penerima.strip()} - {ep_butiran.strip()}" + (f" (Ruj: {ep_rujukan.strip()})" if ep_rujukan.strip() else "")
-                                            c.execute("""UPDATE urusniaga SET tarikh=?, bulan_tahun=?, kategori=?, butiran=?, amaun=?,
-                                                         dikemaskini_oleh=?, dikemaskini_pada=? WHERE id=?""",
+                                            c.execute("""UPDATE urusniaga SET tarikh=%s, bulan_tahun=%s, kategori=%s, butiran=%s, amaun=%s,
+                                                         dikemaskini_oleh=%s, dikemaskini_pada=%s WHERE id=%s""",
                                                       (ep_tarikh.strftime("%Y-%m-%d"), ep_tarikh.strftime("%Y-%m"), ep_kat,
                                                        butiran_lejar_baru, ep_amaun, user['nama_penuh'], kini_ep, pv_dict['urusniaga_id']))
 
@@ -2833,10 +2856,7 @@ def main_app():
 
                         saved_file_path = None
                         if tnt_lampiran is not None:
-                            safe_name = f"{serial_tnt_final}_{os.path.basename(tnt_lampiran.name)}"
-                            saved_file_path = os.path.join(UPLOAD_DIR_TUNTUTAN, safe_name)
-                            with open(saved_file_path, "wb") as f_out:
-                                f_out.write(tnt_lampiran.getbuffer())
+                            saved_file_path = upload_lampiran_resit(tnt_lampiran, serial_tnt_final)
 
                         inserted_tnt = False
                         for _ in range(5):
@@ -2845,7 +2865,7 @@ def main_app():
                                     (no_tuntutan, tarikh_tuntutan, tarikh_resit, nama_penuntut, username_penuntut, no_resit_kedai,
                                      kategori, butiran, amaun, kaedah_bayaran_balik, maklumat_akaun_bank, lampiran_path,
                                      status, dicipta_oleh, dicipta_pada)
-                                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Menunggu Semakan Bendahari', ?, ?)""",
+                                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 'Menunggu Semakan Bendahari', %s, %s)""",
                                     (serial_tnt_final, tnt_tarikh.strftime("%Y-%m-%d"), tnt_tarikh_resit.strftime("%Y-%m-%d"),
                                      tnt_penuntut.strip(), user['username'], tnt_no_resit.strip(),
                                      tnt_kategori, tnt_butiran.strip(), tnt_amaun, tnt_kaedah, tnt_akaun_bank.strip(),
@@ -2853,7 +2873,9 @@ def main_app():
                                 conn.commit()
                                 inserted_tnt = True
                                 break
-                            except sqlite3.IntegrityError:
+                            except DBIntegrityError:
+
+                                conn.rollback()
                                 prefix = f"TNT-{thn_tnt}-"
                                 seq_num = int(serial_tnt_final.replace(prefix, "")) + 1
                                 serial_tnt_final = f"{prefix}{seq_num:04d}"
@@ -2896,10 +2918,10 @@ def main_app():
                        FROM tuntutan WHERE 1=1"""
             p_tnt = []
             if pilih_status_tnt != "Semua Status":
-                q_tnt += " AND status = ?"
+                q_tnt += " AND status = %s"
                 p_tnt.append(pilih_status_tnt)
             if cari_tnt.strip():
-                q_tnt += " AND (LOWER(no_tuntutan) LIKE ? OR LOWER(nama_penuntut) LIKE ? OR LOWER(butiran) LIKE ?)"
+                q_tnt += " AND (LOWER(no_tuntutan) LIKE %s OR LOWER(nama_penuntut) LIKE %s OR LOWER(butiran) LIKE %s)"
                 kw_t = f"%{cari_tnt.strip().lower()}%"
                 p_tnt.extend([kw_t, kw_t, kw_t])
             q_tnt += " ORDER BY id DESC"
@@ -2959,7 +2981,7 @@ def main_app():
                                     status_dana, catatan_bendahari, disahkan_oleh, jawatan_pengesah, disahkan_pada,
                                     catatan_pengesah, sebab_mohon_edit, dimohon_edit_oleh, dimohon_edit_pada,
                                     kebenaran_edit_oleh, kebenaran_edit_pada, no_baucar_pv, urusniaga_id
-                             FROM tuntutan WHERE id = ?""", (chosen_tnt_id,))
+                             FROM tuntutan WHERE id = %s""", (chosen_tnt_id,))
                 t_rec = c.fetchone()
 
                 if t_rec:
@@ -3000,22 +3022,26 @@ def main_app():
                             else:
                                 st.success(f"✅ **Diluluskan oleh {tnt_dict['disahkan_oleh']}** ({tnt_dict['jawatan_pengesah']}) pada {tnt_dict['disahkan_pada']}" + (f" — Catatan: *{tnt_dict['catatan_pengesah']}*" if tnt_dict['catatan_pengesah'] else ""))
 
-                        if tnt_dict['lampiran_path'] and os.path.exists(tnt_dict['lampiran_path']):
+                        if tnt_dict['lampiran_path']:
                             with st.expander("📎 Lihat / Muat Turun Bukti Resit Lampiran", expanded=False):
-                                file_ext = os.path.splitext(tnt_dict['lampiran_path'])[1].lower()
-                                with open(tnt_dict['lampiran_path'], "rb") as f_att:
-                                    att_bytes = f_att.read()
-                                st.download_button(
-                                    label=f"⬇️ Muat Turun Fail Resit ({os.path.basename(tnt_dict['lampiran_path'])})",
-                                    data=att_bytes,
-                                    file_name=os.path.basename(tnt_dict['lampiran_path']),
-                                    key=f"dl_att_tnt_{chosen_tnt_id}"
-                                )
-                                if file_ext in [".jpg", ".jpeg", ".png"]:
-                                    st.image(att_bytes, caption=f"Bukti Resit - {tnt_dict['no_tuntutan']}", use_container_width=True)
-                                elif file_ext == ".pdf":
-                                    b64_pdf = base64.b64encode(att_bytes).decode('utf-8')
-                                    st.markdown(f'<iframe src="data:application/pdf;base64,{b64_pdf}" width="100%" height="500" type="application/pdf"></iframe>', unsafe_allow_html=True)
+                                try:
+                                    att_bytes = download_lampiran_resit(tnt_dict['lampiran_path'])
+                                    if att_bytes:
+                                        file_name = os.path.basename(tnt_dict['lampiran_path'])
+                                        file_ext = os.path.splitext(file_name)[1].lower()
+                                        st.download_button(
+                                            label=f"⬇️ Muat Turun Fail Resit ({file_name})",
+                                            data=att_bytes,
+                                            file_name=file_name,
+                                            key=f"dl_att_tnt_{chosen_tnt_id}"
+                                        )
+                                        if file_ext in [".jpg", ".jpeg", ".png"]:
+                                            st.image(att_bytes, caption=f"Bukti Resit - {tnt_dict['no_tuntutan']}", use_container_width=True)
+                                        elif file_ext == ".pdf":
+                                            b64_pdf = base64.b64encode(att_bytes).decode('utf-8')
+                                            st.markdown(f'<iframe src="data:application/pdf;base64,{b64_pdf}" width="100%" height="500" type="application/pdf"></iframe>', unsafe_allow_html=True)
+                                except Exception as e:
+                                    st.warning(f"Fail resit tidak dapat dimuatkan daripada Supabase Storage: {e}")
 
                     st.markdown("##### 🖨️ Cetakan & Muat Turun PDF Borang Tuntutan")
                     tnt_pdf_bytes = generate_tuntutan_pdf_bytes(tnt_dict, nama_surau, alamat_surau)
@@ -3055,8 +3081,8 @@ def main_app():
                             if sb_col1.button("✅ Sahkan Dana Mencukupi & Hantar ke Pengerusi", type="primary", use_container_width=True, key=f"btn_ok_dana_{chosen_tnt_id}"):
                                 kini_semak = masa_sekarang().strftime("%Y-%m-%d %H:%M:%S")
                                 c.execute("""UPDATE tuntutan SET status = 'Menunggu Kelulusan Pengerusi',
-                                             disemak_oleh = ?, disemak_pada = ?, status_dana = 'Dana Mencukupi',
-                                             catatan_bendahari = ? WHERE id = ?""",
+                                             disemak_oleh = %s, disemak_pada = %s, status_dana = 'Dana Mencukupi',
+                                             catatan_bendahari = %s WHERE id = %s""",
                                           (user['nama_penuh'], kini_semak, catatan_benda.strip(), chosen_tnt_id))
                                 conn.commit()
                                 log_audit(user['nama_penuh'], "SEMAK TUNTUTAN (DANA MENCUKUPI)", f"{tnt_dict['no_tuntutan']} (RM{tnt_dict['amaun']:,.2f}) disahkan dana mencukupi & dihantar ke Pengerusi/Timbalan.")
@@ -3069,8 +3095,8 @@ def main_app():
                                 else:
                                     kini_hold = masa_sekarang().strftime("%Y-%m-%d %H:%M:%S")
                                     c.execute("""UPDATE tuntutan SET status = 'Ditangguhkan (Dana Tidak Cukup)',
-                                                 disemak_oleh = ?, disemak_pada = ?, status_dana = 'Dana Tidak Cukup (Hold)',
-                                                 catatan_bendahari = ? WHERE id = ?""",
+                                                 disemak_oleh = %s, disemak_pada = %s, status_dana = 'Dana Tidak Cukup (Hold)',
+                                                 catatan_bendahari = %s WHERE id = %s""",
                                               (user['nama_penuh'], kini_hold, catatan_benda.strip(), chosen_tnt_id))
                                     conn.commit()
                                     log_audit(user['nama_penuh'], "TANGGUH TUNTUTAN (HOLD DANA)", f"{tnt_dict['no_tuntutan']} ditangguhkan oleh Bendahari. Sebab: {catatan_benda.strip()}")
@@ -3082,8 +3108,8 @@ def main_app():
                                     st.error("Sila masukkan sebab penolakan pada ruangan catatan di atas.")
                                 else:
                                     kini_rej_b = masa_sekarang().strftime("%Y-%m-%d %H:%M:%S")
-                                    c.execute("""UPDATE tuntutan SET status = 'Ditolak', disemak_oleh = ?, disemak_pada = ?,
-                                                 status_dana = 'Ditolak Semasa Semakan', catatan_bendahari = ? WHERE id = ?""",
+                                    c.execute("""UPDATE tuntutan SET status = 'Ditolak', disemak_oleh = %s, disemak_pada = %s,
+                                                 status_dana = 'Ditolak Semasa Semakan', catatan_bendahari = %s WHERE id = %s""",
                                               (user['nama_penuh'], kini_rej_b, catatan_benda.strip(), chosen_tnt_id))
                                     conn.commit()
                                     log_audit(user['nama_penuh'], "TOLAK TUNTUTAN (BENDAHARI)", f"{tnt_dict['no_tuntutan']} ditolak oleh Bendahari. Sebab: {catatan_benda.strip()}")
@@ -3118,37 +3144,37 @@ def main_app():
                                         butiran_pv_tnt = f"Bayaran Balik Tuntutan [{tnt_dict['no_tuntutan']}]: {tnt_dict['butiran']}"
                                         butiran_lejar_tnt = f"[{tnt_dict['no_tuntutan']}] {tnt_dict['nama_penuntut']} - {tnt_dict['butiran']}"
 
-                                        c.execute("INSERT OR IGNORE INTO tahun_kewangan (tahun, status) VALUES (?, 'Buka')", (thn_bayar,))
+                                        c.execute("INSERT INTO tahun_kewangan (tahun, status) VALUES (%s, 'Buka') ON CONFLICT DO NOTHING", (thn_bayar,))
 
                                         if tnt_dict['urusniaga_id']:
-                                            c.execute("""UPDATE urusniaga SET kategori=?, butiran=?, amaun=?, dikemaskini_oleh=?, dikemaskini_pada=? WHERE id=?""",
+                                            c.execute("""UPDATE urusniaga SET kategori=%s, butiran=%s, amaun=%s, dikemaskini_oleh=%s, dikemaskini_pada=%s WHERE id=%s""",
                                                       (tnt_dict['kategori'], butiran_lejar_tnt, tnt_dict['amaun'], user['nama_penuh'], kini_lulus_tnt, tnt_dict['urusniaga_id']))
                                             new_trx_tnt_id = tnt_dict['urusniaga_id']
                                         else:
                                             c.execute("""INSERT INTO urusniaga (tarikh, bulan_tahun, jenis, kategori, butiran, amaun, no_baucar, dicipta_oleh, dicipta_pada)
-                                                         VALUES (?, ?, 'Perbelanjaan (Keluar)', ?, ?, ?, ?, ?, ?)""",
+                                                         VALUES (%s, %s, 'Perbelanjaan (Keluar)', %s, %s, %s, %s, %s, %s) RETURNING id""",
                                                       (tarikh_lulus_tnt, bln_bayar, tnt_dict['kategori'], butiran_lejar_tnt,
                                                        tnt_dict['amaun'], pv_auto_serial, tnt_dict['disemak_oleh'] or user['nama_penuh'], kini_lulus_tnt))
-                                            new_trx_tnt_id = c.lastrowid
+                                            new_trx_tnt_id = c.fetchone()[0]
 
-                                        c.execute("SELECT id FROM payment_vouchers WHERE no_baucar = ?", (pv_auto_serial,))
+                                        c.execute("SELECT id FROM payment_vouchers WHERE no_baucar = %s", (pv_auto_serial,))
                                         exist_pv_row = c.fetchone()
                                         if exist_pv_row:
-                                            c.execute("""UPDATE payment_vouchers SET status='Direkod ke Lejar', disahkan_oleh=?, jawatan_pengesah=?,
-                                                         disahkan_pada=?, catatan_pengesah=?, urusniaga_id=? WHERE id=?""",
+                                            c.execute("""UPDATE payment_vouchers SET status='Direkod ke Lejar', disahkan_oleh=%s, jawatan_pengesah=%s,
+                                                         disahkan_pada=%s, catatan_pengesah=%s, urusniaga_id=%s WHERE id=%s""",
                                                       (user['nama_penuh'], user['peranan'], kini_lulus_tnt, catatan_lulus_tnt.strip(), new_trx_tnt_id, exist_pv_row[0]))
                                         else:
                                             c.execute("""INSERT INTO payment_vouchers 
                                                 (no_baucar, tarikh_baucar, nama_penerima, no_rujukan, kategori, butiran, amaun, kaedah_bayaran,
                                                  status, dicipta_oleh, dicipta_pada, disahkan_oleh, jawatan_pengesah, disahkan_pada, catatan_pengesah, urusniaga_id)
-                                                VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'Direkod ke Lejar', ?, ?, ?, ?, ?, ?, ?)""",
+                                                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, 'Direkod ke Lejar', %s, %s, %s, %s, %s, %s, %s)""",
                                                 (pv_auto_serial, tarikh_lulus_tnt, tnt_dict['nama_penuntut'],
                                                  tnt_dict['no_tuntutan'], tnt_dict['kategori'], butiran_pv_tnt, tnt_dict['amaun'],
                                                  tnt_dict['kaedah_bayaran_balik'], tnt_dict['disemak_oleh'] or user['nama_penuh'], kini_lulus_tnt,
                                                  user['nama_penuh'], user['peranan'], kini_lulus_tnt, catatan_lulus_tnt.strip(), new_trx_tnt_id))
 
-                                        c.execute("""UPDATE tuntutan SET status = 'Dibayar & Direkod', disahkan_oleh = ?, jawatan_pengesah = ?,
-                                                     disahkan_pada = ?, catatan_pengesah = ?, no_baucar_pv = ?, urusniaga_id = ? WHERE id = ?""",
+                                        c.execute("""UPDATE tuntutan SET status = 'Dibayar & Direkod', disahkan_oleh = %s, jawatan_pengesah = %s,
+                                                     disahkan_pada = %s, catatan_pengesah = %s, no_baucar_pv = %s, urusniaga_id = %s WHERE id = %s""",
                                                   (user['nama_penuh'], user['peranan'], kini_lulus_tnt, catatan_lulus_tnt.strip(), pv_auto_serial, new_trx_tnt_id, chosen_tnt_id))
                                         conn.commit()
                                         log_audit(
@@ -3164,8 +3190,8 @@ def main_app():
                                         st.error("Sila nyatakan sebab penolakan pada ruangan catatan di atas.")
                                     else:
                                         kini_rej_tnt = masa_sekarang().strftime("%Y-%m-%d %H:%M:%S")
-                                        c.execute("""UPDATE tuntutan SET status = 'Ditolak', disahkan_oleh = ?, jawatan_pengesah = ?,
-                                                     disahkan_pada = ?, catatan_pengesah = ? WHERE id = ?""",
+                                        c.execute("""UPDATE tuntutan SET status = 'Ditolak', disahkan_oleh = %s, jawatan_pengesah = %s,
+                                                     disahkan_pada = %s, catatan_pengesah = %s WHERE id = %s""",
                                                   (user['nama_penuh'], user['peranan'], kini_rej_tnt, catatan_lulus_tnt.strip(), chosen_tnt_id))
                                         conn.commit()
                                         log_audit(user['nama_penuh'], "TOLAK TUNTUTAN (PENGERUSI)", f"{tnt_dict['no_tuntutan']} ditolak oleh {user['peranan']}. Sebab: {catatan_lulus_tnt.strip()}")
@@ -3206,9 +3232,9 @@ def main_app():
                                     te_b1, te_b2 = st.columns(2)
                                     if te_b1.button("💾 Simpan Kemaskini Draf Tuntutan", type="primary", key=f"btn_save_ed_tnt_{chosen_tnt_id}", use_container_width=True):
                                         kini_te = masa_sekarang().strftime("%Y-%m-%d %H:%M:%S")
-                                        c.execute("""UPDATE tuntutan SET tarikh_resit=?, nama_penuntut=?, no_resit_kedai=?, kategori=?,
-                                                     butiran=?, amaun=?, kaedah_bayaran_balik=?, maklumat_akaun_bank=?,
-                                                     status='Menunggu Semakan Bendahari', dikemaskini_oleh=?, dikemaskini_pada=? WHERE id=?""",
+                                        c.execute("""UPDATE tuntutan SET tarikh_resit=%s, nama_penuntut=%s, no_resit_kedai=%s, kategori=%s,
+                                                     butiran=%s, amaun=%s, kaedah_bayaran_balik=%s, maklumat_akaun_bank=%s,
+                                                     status='Menunggu Semakan Bendahari', dikemaskini_oleh=%s, dikemaskini_pada=%s WHERE id=%s""",
                                                   (te_dt_resit.strftime("%Y-%m-%d"), te_penuntut.strip(), te_no_resit.strip(), te_kat,
                                                    te_butiran.strip(), te_amaun, te_kaedah, te_bank.strip(), user['nama_penuh'], kini_te, chosen_tnt_id))
                                         conn.commit()
@@ -3246,7 +3272,7 @@ def main_app():
                                         else:
                                             kini_req_t = masa_sekarang().strftime("%Y-%m-%d %H:%M:%S")
                                             c.execute("""UPDATE tuntutan SET status = 'Menunggu Kebenaran Edit',
-                                                         sebab_mohon_edit = ?, dimohon_edit_oleh = ?, dimohon_edit_pada = ? WHERE id = ?""",
+                                                         sebab_mohon_edit = %s, dimohon_edit_oleh = %s, dimohon_edit_pada = %s WHERE id = %s""",
                                                       (sebab_tnt_edit.strip(), user['nama_penuh'], kini_req_t, chosen_tnt_id))
                                             conn.commit()
                                             log_audit(user['nama_penuh'], "MOHON KEBENARAN EDIT TUNTUTAN", f"{tnt_dict['no_tuntutan']} | Sebab: {sebab_tnt_edit.strip()}")
@@ -3268,7 +3294,7 @@ def main_app():
                             if ket1.button("✅ Beri Kebenaran Edit Tuntutan", type="primary", use_container_width=True, key=f"btn_grant_tnt_{chosen_tnt_id}"):
                                 kini_gt = masa_sekarang().strftime("%Y-%m-%d %H:%M:%S")
                                 c.execute("""UPDATE tuntutan SET status = 'Dibenarkan Edit',
-                                             kebenaran_edit_oleh = ?, kebenaran_edit_pada = ? WHERE id = ?""",
+                                             kebenaran_edit_oleh = %s, kebenaran_edit_pada = %s WHERE id = %s""",
                                           (f"{user['nama_penuh']} ({user['peranan']})", kini_gt, chosen_tnt_id))
                                 conn.commit()
                                 log_audit(user['nama_penuh'], "BENARKAN EDIT TUNTUTAN", f"Kebenaran edit diberikan bagi {tnt_dict['no_tuntutan']} oleh {user['peranan']}.")
@@ -3277,7 +3303,7 @@ def main_app():
 
                             if ket2.button("❌ Tolak Permohonan Edit", type="secondary", use_container_width=True, key=f"btn_deny_tnt_{chosen_tnt_id}"):
                                 restore_tnt = 'Dibayar & Direkod' if tnt_dict['urusniaga_id'] else ('Diluluskan' if tnt_dict['disahkan_oleh'] else 'Menunggu Kelulusan Pengerusi')
-                                c.execute("UPDATE tuntutan SET status = ? WHERE id = ?", (restore_tnt, chosen_tnt_id))
+                                c.execute("UPDATE tuntutan SET status = %s WHERE id = %s", (restore_tnt, chosen_tnt_id))
                                 conn.commit()
                                 log_audit(user['nama_penuh'], "TOLAK KEBENARAN EDIT TUNTUTAN", f"Permohonan edit bagi {tnt_dict['no_tuntutan']} ditolak.")
                                 st.warning("Permohonan edit ditolak. Status asal dikekalkan.")
@@ -3317,22 +3343,22 @@ def main_app():
                                 tep_b1, tep_b2 = st.columns(2)
                                 if tep_b1.button("💾 Simpan Pindaan & Hantar Semula untuk Semakan", type="primary", key=f"btn_save_app_ed_tnt_{chosen_tnt_id}", use_container_width=True):
                                     kini_tep = masa_sekarang().strftime("%Y-%m-%d %H:%M:%S")
-                                    c.execute("""UPDATE tuntutan SET tarikh_resit=?, nama_penuntut=?, no_resit_kedai=?, kategori=?,
-                                                 butiran=?, amaun=?, kaedah_bayaran_balik=?, maklumat_akaun_bank=?,
+                                    c.execute("""UPDATE tuntutan SET tarikh_resit=%s, nama_penuntut=%s, no_resit_kedai=%s, kategori=%s,
+                                                 butiran=%s, amaun=%s, kaedah_bayaran_balik=%s, maklumat_akaun_bank=%s,
                                                  status='Menunggu Semakan Bendahari',
                                                  disemak_oleh=NULL, disemak_pada=NULL, status_dana=NULL,
                                                  disahkan_oleh=NULL, jawatan_pengesah=NULL, disahkan_pada=NULL,
-                                                 dikemaskini_oleh=?, dikemaskini_pada=? WHERE id=?""",
+                                                 dikemaskini_oleh=%s, dikemaskini_pada=%s WHERE id=%s""",
                                               (tep_dt_resit.strftime("%Y-%m-%d"), tep_penuntut.strip(), tep_no_resit.strip(), tep_kat,
                                                tep_butiran.strip(), tep_amaun, tep_kaedah, tep_bank.strip(), user['nama_penuh'], kini_tep, chosen_tnt_id))
 
                                     if tnt_dict['urusniaga_id']:
                                         pv_ref = tnt_dict['no_baucar_pv'] or ""
                                         butiran_lejar_upd = f"[{tnt_dict['no_tuntutan']}] {tep_penuntut.strip()} - {tep_butiran.strip()}"
-                                        c.execute("""UPDATE urusniaga SET kategori=?, butiran=?, amaun=?, dikemaskini_oleh=?, dikemaskini_pada=? WHERE id=?""",
+                                        c.execute("""UPDATE urusniaga SET kategori=%s, butiran=%s, amaun=%s, dikemaskini_oleh=%s, dikemaskini_pada=%s WHERE id=%s""",
                                                   (tep_kat, butiran_lejar_upd, tep_amaun, user['nama_penuh'], kini_tep, tnt_dict['urusniaga_id']))
                                         if pv_ref:
-                                            c.execute("""UPDATE payment_vouchers SET nama_penerima=?, kategori=?, butiran=?, amaun=?, dikemaskini_oleh=?, dikemaskini_pada=? WHERE no_baucar=?""",
+                                            c.execute("""UPDATE payment_vouchers SET nama_penerima=%s, kategori=%s, butiran=%s, amaun=%s, dikemaskini_oleh=%s, dikemaskini_pada=%s WHERE no_baucar=%s""",
                                                       (tep_penuntut.strip(), tep_kat, f"Bayaran Balik Tuntutan [{tnt_dict['no_tuntutan']}]: {tep_butiran.strip()}",
                                                        tep_amaun, user['nama_penuh'], kini_tep, pv_ref))
 
@@ -3374,7 +3400,7 @@ def main_app():
                 c1, c2 = st.columns([1, 2])
                 t_tarikh = c1.date_input("Tarikh Urusniaga", masa_sekarang(), key=f"t_tarikh_in_{t_nonce}")
                 c1.caption(f"📅 {format_tarikh_dwikalendar(t_tarikh.strftime('%Y-%m-%d'))}")
-                df_kat = pd.read_sql_query("SELECT nama FROM kategori WHERE jenis = ? ORDER BY nama ASC", conn, params=(t_jenis,))
+                df_kat = pd.read_sql_query("SELECT nama FROM kategori WHERE jenis = %s ORDER BY nama ASC", conn, params=(t_jenis,))
                 kategori_opts = df_kat['nama'].tolist() if not df_kat.empty else ["Lain-lain Penerimaan"]
                 t_kat = c2.selectbox("Kategori Penerimaan", kategori_opts, key=f"t_kat_in_{t_nonce}")
 
@@ -3396,9 +3422,9 @@ def main_app():
                             st.error(f"Tahun kewangan {thn} telah DITUTUP. Rekod baharu tidak boleh ditambah oleh Bendahari.")
                         else:
                             c = conn.cursor()
-                            c.execute("INSERT OR IGNORE INTO tahun_kewangan (tahun, status) VALUES (?, 'Buka')", (thn,))
+                            c.execute("INSERT INTO tahun_kewangan (tahun, status) VALUES (%s, 'Buka') ON CONFLICT DO NOTHING", (thn,))
                             c.execute("""INSERT INTO urusniaga (tarikh, bulan_tahun, jenis, kategori, butiran, amaun, dicipta_oleh, dicipta_pada)
-                                         VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                                         VALUES (%s, %s, %s, %s, %s, %s, %s, %s)""",
                                       (t_tarikh.strftime("%Y-%m-%d"), bln_thn, t_jenis, t_kat, t_butiran.strip(), t_amaun, user['nama_penuh'], masa_sekarang().strftime("%Y-%m-%d %H:%M:%S")))
                             conn.commit()
                             log_audit(user["nama_penuh"], "TAMBAH TRANSAKSI", f"{t_jenis} | RM{t_amaun:,.2f} | {t_kat} | {t_butiran}")
@@ -3413,7 +3439,7 @@ def main_app():
         if st.session_state['edit_trx_id'] is not None:
             trx_id = st.session_state['edit_trx_id']
             c = conn.cursor()
-            c.execute("SELECT tarikh, jenis, kategori, butiran, amaun, no_baucar FROM urusniaga WHERE id = ?", (trx_id,))
+            c.execute("SELECT tarikh, jenis, kategori, butiran, amaun, no_baucar FROM urusniaga WHERE id = %s", (trx_id,))
             e_row = c.fetchone()
             if e_row:
                 e_no_baucar = e_row[5]
@@ -3438,7 +3464,7 @@ def main_app():
                             if get_tahun_status(thn_e) == 'Tutup' and not user['is_admin']:
                                 st.error(f"Tahun {thn_e} telah ditutup. Hanya Admin dibenarkan membuat pindaan.")
                             else:
-                                c.execute("""UPDATE urusniaga SET tarikh=?, bulan_tahun=?, dikemaskini_oleh=?, dikemaskini_pada=? WHERE id = ?""",
+                                c.execute("""UPDATE urusniaga SET tarikh=%s, bulan_tahun=%s, dikemaskini_oleh=%s, dikemaskini_pada=%s WHERE id = %s""",
                                           (e_tarikh.strftime("%Y-%m-%d"), bln_e, user['nama_penuh'], masa_sekarang().strftime("%Y-%m-%d %H:%M:%S"), trx_id))
                                 conn.commit()
                                 log_audit(user["nama_penuh"], "KEMASKINI TARIKH TRANSAKSI", f"ID #{trx_id} ({e_no_baucar}) tarikh dikemaskini kepada {e_tarikh.strftime('%Y-%m-%d')}")
@@ -3454,7 +3480,7 @@ def main_app():
                         e_jenis = c_e2.selectbox("Jenis", ["Penerimaan (Masuk)", "Perbelanjaan (Keluar)"],
                                                  index=0 if "Masuk" in e_row[1] else 1, key=f"e_jenis_{trx_id}")
 
-                        df_e_kat = pd.read_sql_query("SELECT nama FROM kategori WHERE jenis = ? ORDER BY nama ASC", conn, params=(e_jenis,))
+                        df_e_kat = pd.read_sql_query("SELECT nama FROM kategori WHERE jenis = %s ORDER BY nama ASC", conn, params=(e_jenis,))
                         e_kats = df_e_kat['nama'].tolist() if not df_e_kat.empty else [e_row[2]]
                         cat_idx = e_kats.index(e_row[2]) if e_row[2] in e_kats else 0
                         e_kat = c_e3.selectbox("Kategori", e_kats, index=cat_idx, key=f"e_kat_{trx_id}")
@@ -3471,8 +3497,8 @@ def main_app():
                             if st_thn_e == 'Tutup' and not user['is_admin']:
                                 st.error(f"Tahun {thn_e} telah ditutup. Hanya Admin dibenarkan membuat pindaan.")
                             else:
-                                c.execute("""UPDATE urusniaga SET tarikh=?, bulan_tahun=?, jenis=?, kategori=?, butiran=?, amaun=?,
-                                             dikemaskini_oleh=?, dikemaskini_pada=? WHERE id = ?""",
+                                c.execute("""UPDATE urusniaga SET tarikh=%s, bulan_tahun=%s, jenis=%s, kategori=%s, butiran=%s, amaun=%s,
+                                             dikemaskini_oleh=%s, dikemaskini_pada=%s WHERE id = %s""",
                                           (e_tarikh.strftime("%Y-%m-%d"), bln_e, e_jenis, e_kat, e_butiran.strip(), e_amaun,
                                            user['nama_penuh'], masa_sekarang().strftime("%Y-%m-%d %H:%M:%S"), trx_id))
                                 conn.commit()
@@ -3487,7 +3513,7 @@ def main_app():
         if st.session_state['delete_trx_id'] is not None:
             del_id = st.session_state['delete_trx_id']
             c = conn.cursor()
-            c.execute("SELECT tarikh, jenis, kategori, butiran, amaun, no_baucar FROM urusniaga WHERE id = ?", (del_id,))
+            c.execute("SELECT tarikh, jenis, kategori, butiran, amaun, no_baucar FROM urusniaga WHERE id = %s", (del_id,))
             d_row = c.fetchone()
             if d_row:
                 st.error(f"⚠️ PENGESAHAN PEMADAMAN: Transaksi #{del_id} | {d_row[0]} | {d_row[1]} | RM{d_row[4]:,.2f} ({d_row[3]})")
@@ -3503,9 +3529,9 @@ def main_app():
                             if get_tahun_status(thn_d) == 'Tutup' and not user['is_admin']:
                                 st.error(f"Tahun {thn_d} telah ditutup. Tidak boleh dipadam.")
                             else:
-                                c.execute("DELETE FROM urusniaga WHERE id = ?", (del_id,))
+                                c.execute("DELETE FROM urusniaga WHERE id = %s", (del_id,))
                                 if d_row[5]:
-                                    c.execute("UPDATE payment_vouchers SET status = 'Menunggu Kelulusan', disahkan_oleh = NULL, disahkan_pada = NULL, urusniaga_id = NULL WHERE no_baucar = ?", (d_row[5],))
+                                    c.execute("UPDATE payment_vouchers SET status = 'Menunggu Kelulusan', disahkan_oleh = NULL, disahkan_pada = NULL, urusniaga_id = NULL WHERE no_baucar = %s", (d_row[5],))
                                 conn.commit()
                                 log_audit(user["nama_penuh"], "PADAM TRANSAKSI", f"ID #{del_id} dipadamkan: {d_row[3]} (RM{d_row[4]:,.2f})")
                                 st.session_state['delete_trx_id'] = None
@@ -3520,7 +3546,7 @@ def main_app():
         if st.session_state['view_voucher_id'] is not None:
             pv_id = st.session_state['view_voucher_id']
             c = conn.cursor()
-            c.execute("SELECT id, tarikh, jenis, kategori, butiran, amaun, no_baucar, dicipta_oleh, dicipta_pada FROM urusniaga WHERE id = ?", (pv_id,))
+            c.execute("SELECT id, tarikh, jenis, kategori, butiran, amaun, no_baucar, dicipta_oleh, dicipta_pada FROM urusniaga WHERE id = %s", (pv_id,))
             pv_row = c.fetchone()
             if pv_row:
                 no_pv_papar = pv_row[6] if pv_row[6] else f"PV-TRX-{pv_id:04d}"
@@ -3529,7 +3555,7 @@ def main_app():
                     c.execute("""SELECT no_baucar, tarikh_baucar, nama_penerima, no_rujukan, kategori, butiran, amaun,
                                         kaedah_bayaran, status, dicipta_oleh, dicipta_pada, disahkan_oleh, jawatan_pengesah,
                                         disahkan_pada, catatan_pengesah, sebab_mohon_edit, kebenaran_edit_oleh, kebenaran_edit_pada
-                                 FROM payment_vouchers WHERE no_baucar = ?""", (pv_row[6],))
+                                 FROM payment_vouchers WHERE no_baucar = %s""", (pv_row[6],))
                     pv_real = c.fetchone()
                     if pv_real:
                         pv_trx_dict = {
@@ -3574,13 +3600,13 @@ def main_app():
         query_sql = "SELECT id, tarikh, bulan_tahun, no_baucar, jenis, kategori, butiran, amaun FROM urusniaga WHERE 1=1"
         q_params = []
         if pilih_bln != "Semua Bulan":
-            query_sql += " AND bulan_tahun = ?"
+            query_sql += " AND bulan_tahun = %s"
             q_params.append(pilih_bln)
         if pilih_jenis_l != "Semua Jenis":
-            query_sql += " AND jenis = ?"
+            query_sql += " AND jenis = %s"
             q_params.append(pilih_jenis_l)
         if carian_txt.strip():
-            query_sql += " AND (LOWER(butiran) LIKE ? OR LOWER(kategori) LIKE ? OR LOWER(COALESCE(no_baucar, '')) LIKE ?)"
+            query_sql += " AND (LOWER(butiran) LIKE %s OR LOWER(kategori) LIKE %s OR LOWER(COALESCE(no_baucar, '')) LIKE %s)"
             q_params.append(f"%{carian_txt.strip().lower()}%")
             q_params.append(f"%{carian_txt.strip().lower()}%")
             q_params.append(f"%{carian_txt.strip().lower()}%")
@@ -3643,15 +3669,15 @@ def main_app():
 
             if st.button("🖨️ Jana Penyata Bulanan Rasmi", type="primary"):
                 c = conn.cursor()
-                c.execute("SELECT SUM(amaun) FROM urusniaga WHERE bulan_tahun = ? AND jenis LIKE '%Masuk%'", (sel_period,))
+                c.execute("SELECT SUM(amaun) FROM urusniaga WHERE bulan_tahun = %s AND jenis LIKE '%%Masuk%%'", (sel_period,))
                 tot_in = c.fetchone()[0] or 0.0
-                c.execute("SELECT SUM(amaun) FROM urusniaga WHERE bulan_tahun = ? AND jenis LIKE '%Keluar%'", (sel_period,))
+                c.execute("SELECT SUM(amaun) FROM urusniaga WHERE bulan_tahun = %s AND jenis LIKE '%%Keluar%%'", (sel_period,))
                 tot_out = c.fetchone()[0] or 0.0
                 baki = tot_in - tot_out
 
-                c.execute("SELECT kategori, SUM(amaun) FROM urusniaga WHERE bulan_tahun = ? AND jenis LIKE '%Keluar%' GROUP BY kategori ORDER BY 2 DESC", (sel_period,))
+                c.execute("SELECT kategori, SUM(amaun) FROM urusniaga WHERE bulan_tahun = %s AND jenis LIKE '%%Keluar%%' GROUP BY kategori ORDER BY 2 DESC", (sel_period,))
                 cat_rows = c.fetchall()
-                c.execute("SELECT tarikh, jenis, kategori, butiran, amaun, no_baucar FROM urusniaga WHERE bulan_tahun = ? ORDER BY tarikh ASC, id ASC", (sel_period,))
+                c.execute("SELECT tarikh, jenis, kategori, butiran, amaun, no_baucar FROM urusniaga WHERE bulan_tahun = %s ORDER BY tarikh ASC, id ASC", (sel_period,))
                 trx_rows = c.fetchall()
 
                 cat_html = "".join([f"<tr><td>{cat}</td><td style='text-align:right;'>RM {amt:,.2f}</td></tr>" for cat, amt in cat_rows])
@@ -3736,9 +3762,9 @@ def main_app():
                 grand_in, grand_out = 0.0, 0.0
                 for m in range(1, 13):
                     m_str = f"{sel_year}-{m:02d}"
-                    c.execute("SELECT SUM(amaun) FROM urusniaga WHERE bulan_tahun = ? AND jenis LIKE '%Masuk%'", (m_str,))
+                    c.execute("SELECT SUM(amaun) FROM urusniaga WHERE bulan_tahun = %s AND jenis LIKE '%%Masuk%%'", (m_str,))
                     mi = c.fetchone()[0] or 0.0
-                    c.execute("SELECT SUM(amaun) FROM urusniaga WHERE bulan_tahun = ? AND jenis LIKE '%Keluar%'", (m_str,))
+                    c.execute("SELECT SUM(amaun) FROM urusniaga WHERE bulan_tahun = %s AND jenis LIKE '%%Keluar%%'", (m_str,))
                     mo = c.fetchone()[0] or 0.0
                     diff = mi - mo
                     grand_in += mi
@@ -3815,12 +3841,14 @@ def main_app():
                         if k_nama.strip():
                             try:
                                 c = conn.cursor()
-                                c.execute("INSERT INTO kategori (jenis, nama) VALUES (?, ?)", (k_jenis, k_nama.strip()))
+                                c.execute("INSERT INTO kategori (jenis, nama) VALUES (%s, %s)", (k_jenis, k_nama.strip()))
                                 conn.commit()
                                 log_audit(user["nama_penuh"], "TAMBAH KATEGORI", f"{k_jenis} - {k_nama.strip()}")
                                 st.success("Kategori berjaya ditambah!")
                                 st.rerun()
-                            except sqlite3.IntegrityError:
+                            except DBIntegrityError:
+
+                                conn.rollback()
                                 st.error("Nama kategori ini sudah wujud!")
                         else:
                             st.warning("Sila masukkan nama kategori.")
@@ -3842,16 +3870,18 @@ def main_app():
                         if nama_kat_baru.strip() and nama_kat_baru.strip() != nama_kat_asal:
                             try:
                                 c = conn.cursor()
-                                c.execute("UPDATE kategori SET nama = ? WHERE id = ?", (nama_kat_baru.strip(), kat_id_edit))
-                                c.execute("UPDATE urusniaga SET kategori = ? WHERE kategori = ?", (nama_kat_baru.strip(), nama_kat_asal))
-                                c.execute("UPDATE payment_vouchers SET kategori = ? WHERE kategori = ?", (nama_kat_baru.strip(), nama_kat_asal))
-                                c.execute("UPDATE tuntutan SET kategori = ? WHERE kategori = ?", (nama_kat_baru.strip(), nama_kat_asal))
+                                c.execute("UPDATE kategori SET nama = %s WHERE id = %s", (nama_kat_baru.strip(), kat_id_edit))
+                                c.execute("UPDATE urusniaga SET kategori = %s WHERE kategori = %s", (nama_kat_baru.strip(), nama_kat_asal))
+                                c.execute("UPDATE payment_vouchers SET kategori = %s WHERE kategori = %s", (nama_kat_baru.strip(), nama_kat_asal))
+                                c.execute("UPDATE tuntutan SET kategori = %s WHERE kategori = %s", (nama_kat_baru.strip(), nama_kat_asal))
                                 conn.commit()
                                 log_audit(user["nama_penuh"], "KEMASKINI KATEGORI", f"Kategori '{nama_kat_asal}' ditukar ke '{nama_kat_baru.strip()}'")
                                 st.success(f"Kategori '{nama_kat_asal}' berjaya ditukar kepada '{nama_kat_baru.strip()}'!")
                                 st.session_state['kat_edit_nonce'] += 1
                                 st.rerun()
-                            except sqlite3.IntegrityError:
+                            except DBIntegrityError:
+
+                                conn.rollback()
                                 st.error("Nama kategori tersebut telah digunakan!")
                         else:
                             st.warning("Sila masukkan nama baharu yang berbeza.")
@@ -3996,13 +4026,15 @@ def main_app():
                         if nu_user.strip() and nu_pass.strip() and nu_nama.strip():
                             try:
                                 c = conn.cursor()
-                                c.execute("INSERT INTO users (username, password_hash, nama_penuh, no_telefon, peranan, status) VALUES (?, ?, ?, ?, ?, ?)",
+                                c.execute("INSERT INTO users (username, password_hash, nama_penuh, no_telefon, peranan, status) VALUES (%s, %s, %s, %s, %s, %s)",
                                           (nu_user.strip(), hash_password(nu_pass.strip()), nu_nama.strip(), nu_tel.strip(), nu_role, nu_status))
                                 conn.commit()
                                 log_audit(user["nama_penuh"], "TAMBAH PENGGUNA", f"{nu_user} ({nu_role}) - Status: {nu_status}")
                                 st.success(f"Pengguna '{nu_user}' berjaya didaftarkan!")
                                 st.rerun()
-                            except sqlite3.IntegrityError:
+                            except DBIntegrityError:
+
+                                conn.rollback()
                                 st.error("Username ini telah wujud!")
                         else:
                             st.warning("Sila lengkapkan maklumat wajib.")
@@ -4027,7 +4059,7 @@ def main_app():
                         e_u1, e_u2 = st.columns(2)
                         if e_u1.form_submit_button("💾 Simpan Kemaskini Pengguna", type="primary", use_container_width=True):
                             c = conn.cursor()
-                            c.execute("UPDATE users SET nama_penuh = ?, no_telefon = ?, peranan = ?, status = ? WHERE id = ?",
+                            c.execute("UPDATE users SET nama_penuh = %s, no_telefon = %s, peranan = %s, status = %s WHERE id = %s",
                                       (up_nama.strip(), up_tel.strip(), up_role, up_status, int(usr_data['id'])))
                             conn.commit()
                             log_audit(user["nama_penuh"], "KEMASKINI PENGGUNA", f"Pengguna #{usr_data['id']} ({usr_data['username']}): Jawatan={up_role}, Status={up_status}")
@@ -4067,7 +4099,7 @@ def main_app():
                             st.error("Pengesahan kata laluan tidak sepadan! Sila masukkan semula.")
                         else:
                             c = conn.cursor()
-                            c.execute("UPDATE users SET password_hash = ? WHERE id = ?", (hash_password(new_pwd_input.strip()), int(u_pwd_target['id'])))
+                            c.execute("UPDATE users SET password_hash = %s WHERE id = %s", (hash_password(new_pwd_input.strip()), int(u_pwd_target['id'])))
                             conn.commit()
                             log_audit(user["nama_penuh"], "RESET KATA LALUAN", f"Kata laluan bagi ID #{u_pwd_target['id']} ('{u_pwd_target['username']}') telah dikemaskini oleh Admin.")
                             st.success(f"✅ Kata laluan bagi ID #{u_pwd_target['id']} ('{u_pwd_target['username']}') berjaya dikemaskini!")
@@ -4100,13 +4132,15 @@ def main_app():
                                 c = conn.cursor()
                                 is_auditor_role = nj_nama.strip().lower().startswith("auditor")
                                 att_flag = 0 if is_auditor_role else (1 if nj_kehadiran else 0)
-                                c.execute("INSERT INTO jawatan (nama_jawatan, boleh_ubah_data, boleh_tanda_kehadiran, keterangan) VALUES (?, ?, ?, ?)",
+                                c.execute("INSERT INTO jawatan (nama_jawatan, boleh_ubah_data, boleh_tanda_kehadiran, keterangan) VALUES (%s, %s, %s, %s)",
                                           (nj_nama.strip(), 1 if nj_kuasa else 0, att_flag, nj_desc.strip()))
                                 conn.commit()
                                 log_audit(user["nama_penuh"], "TAMBAH JAWATAN", f"Jawatan: {nj_nama.strip()} (Kuasa Kewangan: {nj_kuasa}, Tanda Kehadiran: {bool(att_flag)})")
                                 st.success("Jawatan berjaya ditambah!")
                                 st.rerun()
-                            except sqlite3.IntegrityError:
+                            except DBIntegrityError:
+
+                                conn.rollback()
                                 st.error("Jawatan ini sudah wujud!")
                         else:
                             st.warning("Sila masukkan nama jawatan.")
@@ -4139,10 +4173,10 @@ def main_app():
                                     is_new_auditor = ej_nama.strip().lower().startswith("auditor")
                                     att_val_save = 0 if is_new_auditor else (1 if ej_kehadiran else 0)
                                     c.execute(
-                                        "UPDATE jawatan SET nama_jawatan = ?, boleh_ubah_data = ?, boleh_tanda_kehadiran = ?, keterangan = ? WHERE id = ?",
+                                        "UPDATE jawatan SET nama_jawatan = %s, boleh_ubah_data = %s, boleh_tanda_kehadiran = %s, keterangan = %s WHERE id = %s",
                                         (ej_nama.strip(), 1 if ej_kuasa else 0, att_val_save, ej_desc.strip(), int(j_target['id']))
                                     )
-                                    c.execute("UPDATE users SET peranan = ? WHERE peranan = ?", (ej_nama.strip(), j_target['nama_jawatan']))
+                                    c.execute("UPDATE users SET peranan = %s WHERE peranan = %s", (ej_nama.strip(), j_target['nama_jawatan']))
                                     conn.commit()
                                     log_audit(
                                         user["nama_penuh"],
@@ -4151,7 +4185,9 @@ def main_app():
                                     )
                                     st.success("Jawatan & hak akses berjaya dikemas kini!")
                                     st.rerun()
-                                except sqlite3.IntegrityError:
+                                except DBIntegrityError:
+
+                                    conn.rollback()
                                     st.error("Nama jawatan tersebut sudah digunakan!")
                             else:
                                 st.warning("Nama jawatan tidak boleh dibiarkan kosong.")
@@ -4169,40 +4205,41 @@ def main_app():
             if st.button("Laksanakan Status Tahun", type="primary"):
                 c = conn.cursor()
                 if "Tutup" in act_thn:
-                    c.execute("UPDATE tahun_kewangan SET status = 'Tutup', ditutup_oleh = ?, ditutup_pada = ? WHERE tahun = ?",
+                    c.execute("UPDATE tahun_kewangan SET status = 'Tutup', ditutup_oleh = %s, ditutup_pada = %s WHERE tahun = %s",
                               (user['nama_penuh'], masa_sekarang().strftime("%Y-%m-%d %H:%M:%S"), str(thn_pilih)))
                     log_audit(user["nama_penuh"], "TUTUP TAHUN", f"Tahun {thn_pilih} ditutup.")
                     st.success(f"Tahun {thn_pilih} telah DITUTUP.")
                 else:
-                    c.execute("UPDATE tahun_kewangan SET status = 'Buka', ditutup_oleh = NULL, ditutup_pada = NULL WHERE tahun = ?", (str(thn_pilih),))
+                    c.execute("UPDATE tahun_kewangan SET status = 'Buka', ditutup_oleh = NULL, ditutup_pada = NULL WHERE tahun = %s", (str(thn_pilih),))
                     log_audit(user["nama_penuh"], "BUKA TAHUN", f"Tahun {thn_pilih} dibuka semula.")
                     st.success(f"Tahun {thn_pilih} telah DIBUKA SEMULA.")
                 conn.commit()
                 st.rerun()
 
         with adm_t4:
-            st.markdown("##### 💾 Sandaran & Pemulihan Pangkalan Data (.db)")
-            if os.path.exists('sistem_surau.db'):
-                with open('sistem_surau.db', 'rb') as f_db:
-                    st.download_button("💾 Muat Turun Fail Sandaran Pangkalan Data (sistem_surau.db)", data=f_db, file_name=f"Backup_Surau_{masa_sekarang().strftime('%Y%m%d_%H%M%S')}.db", mime="application/x-sqlite3", type="primary")
-
-            st.markdown("---")
-            st.markdown("##### 🔄 Pulihkan Pangkalan Data dari Fail (.db)")
-            uploaded_db = st.file_uploader("Pilih fail .db untuk dipulihkan", type=["db", "sqlite", "sqlite3"])
-            if uploaded_db is not None:
-                if st.button("⚠️ Sahkan & Pulihkan Database", type="secondary"):
-                    shutil.copy2('sistem_surau.db', f"sistem_surau_pre_restore_{masa_sekarang().strftime('%Y%m%d_%H%M%S')}.bak")
-                    with open('sistem_surau.db', 'wb') as f_dest:
-                        f_dest.write(uploaded_db.getbuffer())
-                    log_audit(user["nama_penuh"], "PULIHKAN DATABASE", "Database dipulihkan via fail muat naik Web.")
-                    st.success("Pangkalan data berjaya dipulihkan!")
-                    st.rerun()
+            st.markdown("##### 💾 Sandaran & Pemulihan Pangkalan Data (Supabase Cloud)")
+            st.info(
+                "Pangkalan data sistem ini kini dihoskan secara kekal di **Supabase (PostgreSQL)** dan fail resit disimpan "
+                "di **Supabase Storage**. Untuk membuat sandaran penuh (*backup*) atau pemulihan (*restore*), "
+                "sila gunakan menu **Database → Backups** di *dashboard* Supabase anda."
+            )
+            st.markdown("##### 📊 Eksport Pantas Data Lejar ke CSV")
+            df_exp_all = pd.read_sql_query("SELECT * FROM urusniaga ORDER BY id ASC", conn)
+            st.download_button(
+                "📥 Muat Turun Semua Urusniaga (CSV)",
+                data=df_exp_all.to_csv(index=False).encode('utf-8'),
+                file_name=f"Backup_Urusniaga_{masa_sekarang().strftime('%Y%m%d_%H%M%S')}.csv",
+                mime="text/csv",
+                type="primary"
+            )
 
         with adm_t5:
-            st.markdown("##### 🗄️ Statistik Fail Pangkalan Data SQLite3")
-            db_size = os.path.getsize('sistem_surau.db') / 1024 if os.path.exists('sistem_surau.db') else 0
-            st.write(f"**Lokasi Fail:** `{os.path.realpath('sistem_surau.db')}`")
-            st.write(f"**Saiz Fail Semasa:** `{db_size:,.2f} KB`")
+            st.markdown("##### 🗄️ Statistik Pangkalan Data PostgreSQL (Supabase)")
+            c_sz = conn.cursor()
+            c_sz.execute("SELECT pg_size_pretty(pg_database_size(current_database()))")
+            pg_sz = c_sz.fetchone()[0]
+            st.write(f"**Jenis Pangkalan Data:** `PostgreSQL (Supabase Cloud)`")
+            st.write(f"**Saiz Semasa Database:** `{pg_sz}`")
 
             c = conn.cursor()
             c.execute("SELECT COUNT(*) FROM urusniaga"); n_trx = c.fetchone()[0]
@@ -4227,10 +4264,7 @@ def main_app():
             st.write(f"• **Jumlah Jawatan:** {n_jwt:,} jawatan")
             st.write(f"• **Jumlah Jejak Audit:** {n_aud:,} log")
 
-            if st.button("⚡ Optimumkan Pangkalan Data (VACUUM)"):
-                conn.execute("VACUUM")
-                log_audit(user["nama_penuh"], "VACUUM DB", "Database dioptimumkan via Web.")
-                st.success("Pangkalan data telah dioptimumkan!")
+            st.caption("ℹ️ Penyelenggaraan & pengoptimuman (VACUUM/AUTOVACUUM) diuruskan secara automatik oleh Supabase PostgreSQL.")
 
             st.divider()
             st.markdown("##### 🚨 Zon Bahaya: Set Semula Semua Data Sistem (Kecuali Pengguna)")
@@ -4270,7 +4304,7 @@ def main_app():
                 t_b1, t_b2 = st.columns(2)
                 if t_b1.form_submit_button("💾 Simpan Maklumat Surau", type="primary", use_container_width=True):
                     if input_nama_surau.strip():
-                        c.execute("UPDATE tetapan SET nama_surau = ?, alamat_surau = ? WHERE id = 1",
+                        c.execute("UPDATE tetapan SET nama_surau = %s, alamat_surau = %s WHERE id = 1",
                                   (input_nama_surau.strip(), input_alamat.strip()))
                         conn.commit()
                         log_audit(user["nama_penuh"], "KEMASKINI TETAPAN", f"Nama surau ditukar kepada '{input_nama_surau.strip()}'")
