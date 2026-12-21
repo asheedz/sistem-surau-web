@@ -2056,6 +2056,7 @@ def main_app():
                     c.execute("UPDATE tetapan SET nama_surau = %s WHERE id = 1", (nama_baru.strip(),))
                     conn.commit()
                     conn.close()
+                    st.cache_data.clear()
                     log_audit(user["nama_penuh"], "KEMASKINI TETAPAN", f"Nama surau ditukar kepada '{nama_baru.strip()}'")
                     st.success("Nama surau berjaya dikemaskini!")
                     st.rerun()
@@ -4135,6 +4136,7 @@ def main_app():
                                 c.execute("INSERT INTO jawatan (nama_jawatan, boleh_ubah_data, boleh_tanda_kehadiran, keterangan) VALUES (%s, %s, %s, %s)",
                                           (nj_nama.strip(), 1 if nj_kuasa else 0, att_flag, nj_desc.strip()))
                                 conn.commit()
+                                st.cache_data.clear()
                                 log_audit(user["nama_penuh"], "TAMBAH JAWATAN", f"Jawatan: {nj_nama.strip()} (Kuasa Kewangan: {nj_kuasa}, Tanda Kehadiran: {bool(att_flag)})")
                                 st.success("Jawatan berjaya ditambah!")
                                 st.rerun()
@@ -4207,10 +4209,12 @@ def main_app():
                 if "Tutup" in act_thn:
                     c.execute("UPDATE tahun_kewangan SET status = 'Tutup', ditutup_oleh = %s, ditutup_pada = %s WHERE tahun = %s",
                               (user['nama_penuh'], masa_sekarang().strftime("%Y-%m-%d %H:%M:%S"), str(thn_pilih)))
+                    st.cache_data.clear()
                     log_audit(user["nama_penuh"], "TUTUP TAHUN", f"Tahun {thn_pilih} ditutup.")
                     st.success(f"Tahun {thn_pilih} telah DITUTUP.")
                 else:
                     c.execute("UPDATE tahun_kewangan SET status = 'Buka', ditutup_oleh = NULL, ditutup_pada = NULL WHERE tahun = %s", (str(thn_pilih),))
+                    st.cache_data.clear()
                     log_audit(user["nama_penuh"], "BUKA TAHUN", f"Tahun {thn_pilih} dibuka semula.")
                     st.success(f"Tahun {thn_pilih} telah DIBUKA SEMULA.")
                 conn.commit()
@@ -4307,6 +4311,7 @@ def main_app():
                         c.execute("UPDATE tetapan SET nama_surau = %s, alamat_surau = %s WHERE id = 1",
                                   (input_nama_surau.strip(), input_alamat.strip()))
                         conn.commit()
+                        st.cache_data.clear()
                         log_audit(user["nama_penuh"], "KEMASKINI TETAPAN", f"Nama surau ditukar kepada '{input_nama_surau.strip()}'")
                         st.success(f"Nama surau berjaya dikemaskini kepada '{input_nama_surau.strip()}'!")
                         st.rerun()
