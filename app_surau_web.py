@@ -1877,6 +1877,55 @@ def paparan_modul_elaun_imam_bilal(user, nama_surau, alamat_surau=""):
                     use_container_width=True, hide_index=True
                 )
 
+                if user['can_modify']:
+                    with st.expander("🗑️ Padam Rekod Kiraan Elaun (Jika Tersilap)", expanded=False):
+                        el_del_map = {
+                            f"ID #{int(r['id'])} | {r['bulan_elaun']} | {r['nama_penerima']} ({r['jawatan_tugas']}) | RM {float(r['jumlah_elaun']):,.2f} | PV: {r['no_baucar_pv']}": r
+                            for _, r in df_el.iterrows()
+                        }
+                        pilih_el_del_lbl = st.selectbox(
+                            "Pilih Rekod Kiraan Elaun untuk Dipadam:",
+                            list(el_del_map.keys()),
+                            key="sel_del_rekod_elaun"
+                        )
+                        el_row_del = el_del_map[pilih_el_del_lbl]
+                        el_del_id = int(el_row_del['id'])
+                        el_del_pv = str(el_row_del['no_baucar_pv']).strip() if el_row_del['no_baucar_pv'] else "-"
+
+                        c_el_chk = conn.cursor()
+                        pv_status_del = None
+                        if el_del_pv and el_del_pv != "-":
+                            c_el_chk.execute("SELECT status FROM payment_vouchers WHERE no_baucar = %s", (el_del_pv,))
+                            pv_st_row = c_el_chk.fetchone()
+                            pv_status_del = pv_st_row[0] if pv_st_row else None
+
+                        if pv_status_del in ('Diluluskan', 'Direkod ke Lejar'):
+                            st.error(
+                                f"⛔ **Disekat untuk Integriti Audit:** Rekod elaun ini berpaut pada Baucar Bayaran "
+                                f"**`{el_del_pv}`** yang berstatus **{pv_status_del}**. Rekod yang sudah diluluskan/direkod "
+                                "ke lejar tidak boleh dipadam terus."
+                            )
+                        else:
+                            if pv_status_del == 'Menunggu Kelulusan':
+                                st.warning(f"⚠️ Memadam rekod ini juga akan memadam draf Baucar Bayaran **`{el_del_pv}`** (Menunggu Kelulusan).")
+                            chk_sah_del_el = st.checkbox(
+                                f"Saya sahkan mahu memadam rekod elaun ID #{el_del_id} ({el_row_del['nama_penerima']} - {el_row_del['bulan_elaun']}).",
+                                key=f"chk_del_el_{el_del_id}"
+                            )
+                            if st.button("🗑️ Padam Rekod Kiraan Elaun", type="primary", disabled=not chk_sah_del_el, key=f"btn_del_el_{el_del_id}"):
+                                c_el_chk.execute("DELETE FROM rekod_elaun WHERE id = %s", (el_del_id,))
+                                if pv_status_del == 'Menunggu Kelulusan' and el_del_pv and el_del_pv != "-":
+                                    c_el_chk.execute("DELETE FROM payment_vouchers WHERE no_baucar = %s AND status = 'Menunggu Kelulusan'", (el_del_pv,))
+                                conn.commit()
+                                log_audit(
+                                    user['nama_penuh'],
+                                    "PADAM REKOD ELAUN IMAM/BILAL",
+                                    f"ID #{el_del_id} | {el_row_del['nama_penerima']} ({el_row_del['bulan_elaun']}) | RM{float(el_row_del['jumlah_elaun']):,.2f}"
+                                    + (f" | Draf PV dipadam: {el_del_pv}" if pv_status_del == 'Menunggu Kelulusan' else "")
+                                )
+                                st.success(f"✅ Rekod kiraan elaun ID #{el_del_id} berjaya dipadam!")
+                                st.rerun()
+
             st.divider()
             st.markdown("##### 🖨️ Cetak Log Kehadiran Bulanan (Lampiran Audit Baucar)")
             df_att_summary = pd.read_sql_query(
@@ -1974,6 +2023,46 @@ def paparan_modul_elaun_imam_bilal(user, nama_surau, alamat_surau=""):
     </body>
     </html>"""
                     show_printable_html(html_att, f"Kehadiran_{n_sel}_{b_sel}.html")
+
+                if user['can_modify']:
+                    with st.expander("🗑️ Padam Log Kehadiran Bulanan (Jika Tersilap)", expanded=False):
+                        b_del_att, n_del_att, j_del_att = att_opts[pilih_cetak_att]
+                        c_att_chk = conn.cursor()
+                        c_att_chk.execute("""
+                            SELECT r.no_baucar_pv, pv.status
+                            FROM rekod_elaun r
+                            JOIN payment_vouchers pv ON r.no_baucar_pv = pv.no_baucar
+                            WHERE r.bulan_elaun = %s AND LOWER(TRIM(r.nama_penerima)) = LOWER(%s)
+                              AND r.jawatan_tugas = %s
+                              AND pv.status IN ('Diluluskan', 'Direkod ke Lejar')
+                            LIMIT 1
+                        """, (b_del_att, n_del_att, j_del_att))
+                        att_lock_row = c_att_chk.fetchone()
+
+                        if att_lock_row:
+                            st.error(
+                                f"⛔ **Disekat untuk Integriti Audit:** Log kehadiran **{n_del_att}** ({b_del_att}) "
+                                f"berpaut pada Baucar Bayaran **`{att_lock_row[0]}`** berstatus **{att_lock_row[1]}**."
+                            )
+                        else:
+                            st.warning(f"⚠️ Tindakan ini akan memadam semua rekod kehadiran harian bagi **{n_del_att}** ({j_del_att}) untuk bulan **{b_del_att}**.")
+                            chk_sah_del_att = st.checkbox(
+                                f"Saya sahkan mahu memadam log kehadiran {n_del_att} ({b_del_att}).",
+                                key=f"chk_del_att_{b_del_att}_{n_del_att}_{j_del_att}"
+                            )
+                            if st.button("🗑️ Padam Log Kehadiran Bulanan", type="primary", disabled=not chk_sah_del_att, key=f"btn_del_att_{b_del_att}_{n_del_att}_{j_del_att}"):
+                                c_att_chk.execute("""
+                                    DELETE FROM kehadiran_imam
+                                    WHERE bulan_tahun = %s AND LOWER(TRIM(nama_pegawai)) = LOWER(%s) AND jawatan_tugas = %s
+                                """, (b_del_att, n_del_att, j_del_att))
+                                conn.commit()
+                                log_audit(
+                                    user['nama_penuh'],
+                                    "PADAM KEHADIRAN BULANAN IMAM/BILAL",
+                                    f"Log kehadiran dipadam: {n_del_att} ({j_del_att}) - Bulan {b_del_att}"
+                                )
+                                st.success(f"✅ Log kehadiran **{n_del_att}** bagi bulan **{b_del_att}** berjaya dipadam!")
+                                st.rerun()
 
     finally:
         conn.close()
@@ -2243,16 +2332,20 @@ def main_app():
             val = (period,)
             tahun_semak = period
 
-        c = conn.cursor()
-        c.execute(query_in, val)
-        tot_in = float(c.fetchone()[0] or 0.0)
-        c.execute(query_out, val)
-        tot_out = float(c.fetchone()[0] or 0.0)
-        baki = tot_in - tot_out
+        if mod == "Bulanan":
+            ringkasan_tempoh = dapatkan_ringkasan_kewangan(conn, mod="bulanan", bulan_tahun=period)
+        else:
+            ringkasan_tempoh = dapatkan_ringkasan_kewangan(conn, mod="tahunan", tahun=period)
 
-        c.execute(query_pv_komitmen, val)
-        tot_pv_komitmen = float(c.fetchone()[0] or 0.0)
-        baki_unjuran = baki - tot_pv_komitmen
+        baki_bawa_hadapan = ringkasan_tempoh["baki_bawa_hadapan"]
+        tot_in = ringkasan_tempoh["jumlah_masuk"]
+        tot_out = ringkasan_tempoh["jumlah_keluar"]
+        baki_tempoh = ringkasan_tempoh["baki_lejar_tempoh"]
+        baki = ringkasan_tempoh["baki_lejar_terkumpul"]
+        tot_pv_komitmen = ringkasan_tempoh["komitmen_pv"]
+        baki_unjuran = ringkasan_tempoh["baki_bersih_tersedia"]
+
+        c = conn.cursor()
 
         df_cat = pd.read_sql_query(query_cat, conn, params=val)
         if not df_cat.empty:
@@ -2324,11 +2417,12 @@ def main_app():
             )
 
         st.markdown(f"##### 📌 Kedudukan Kewangan Tempoh `{period}`")
-        km1, km2, km3, km4 = st.columns(4)
+        km0, km1, km2, km3, km4 = st.columns(5)
+        km0.metric("BAKI BAWA HADAPAN", f"RM {baki_bawa_hadapan:,.2f}")
         km1.metric("PENERIMAAN (MASUK)", f"RM {tot_in:,.2f}")
         km2.metric("PERBELANJAAN LEJAR (KELUAR)", f"RM {tot_out:,.2f}")
         km3.metric("KOMITMEN BAUCAR LULUS", f"RM {tot_pv_komitmen:,.2f}")
-        km4.metric("BAKI SELEPAS KOMITMEN", f"RM {baki_unjuran:,.2f}", delta=f"Baki Lejar: RM {baki:,.2f}")
+        km4.metric("BAKI AKHIR (SELEPAS KOMITMEN)", f"RM {baki_unjuran:,.2f}", delta=f"Aliran Tempoh: RM {baki_tempoh:,.2f}")
 
         st.divider()
         ch_col1, ch_col2 = st.columns(2)
