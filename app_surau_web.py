@@ -177,7 +177,7 @@ class _PooledConnection:
 def _get_pg_pool():
     return pg_pool.ThreadedConnectionPool(
         minconn=1,
-        maxconn=10,
+        maxconn=20,
         dsn=st.secrets["DATABASE_URL"],
         connect_timeout=15,
         keepalives=1,
@@ -1289,6 +1289,7 @@ def paparan_modul_elaun_imam_bilal(user, nama_surau, alamat_surau=""):
         "dan jana Baucar Bayaran (PV) secara automatik."
     )
     conn = get_db_connection()
+    try:
     boleh_tanda = check_boleh_tanda_kehadiran(user['peranan'])
 
     tab_el1, tab_el2, tab_el3, tab_el4 = st.tabs([
@@ -1973,7 +1974,7 @@ def paparan_modul_elaun_imam_bilal(user, nama_surau, alamat_surau=""):
 </body>
 </html>"""
                 show_printable_html(html_att, f"Kehadiran_{n_sel}_{b_sel}.html")
-
+finally:
     conn.close()
 
 # =========================================================================
