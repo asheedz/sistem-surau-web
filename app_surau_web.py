@@ -1290,692 +1290,693 @@ def paparan_modul_elaun_imam_bilal(user, nama_surau, alamat_surau=""):
     )
     conn = get_db_connection()
     try:
-    boleh_tanda = check_boleh_tanda_kehadiran(user['peranan'])
+        boleh_tanda = check_boleh_tanda_kehadiran(user['peranan'])
 
-    tab_el1, tab_el2, tab_el3, tab_el4 = st.tabs([
-        "📋 Daftar Kehadiran Harian",
-        "🧮 Kiraan Elaun & Jana Baucar (PV)",
-        "👥 Daftar & Profil Imam / Bilal",
-        "📜 Sejarah Rekod & Cetakan"
-    ])
+        tab_el1, tab_el2, tab_el3, tab_el4 = st.tabs([
+            "📋 Daftar Kehadiran Harian",
+            "🧮 Kiraan Elaun & Jana Baucar (PV)",
+            "👥 Daftar & Profil Imam / Bilal",
+            "📜 Sejarah Rekod & Cetakan"
+        ])
 
-    # Muatkan senarai profil Imam / Bilal aktif untuk dropdown
-    df_profil_aktif = pd.read_sql_query(
-        """SELECT id, nama_penuh, no_kp, no_telefon, jawatan_utama, nama_bank, no_akaun, kadar_sewaktu_lalai, elaun_tetap_lalai
-           FROM senarai_imam_bilal WHERE status = 'Aktif' ORDER BY nama_penuh ASC""",
-        conn
-    )
-    senarai_nama_aktif = df_profil_aktif['nama_penuh'].tolist() if not df_profil_aktif.empty else []
+        # Muatkan senarai profil Imam / Bilal aktif untuk dropdown
+        df_profil_aktif = pd.read_sql_query(
+            """SELECT id, nama_penuh, no_kp, no_telefon, jawatan_utama, nama_bank, no_akaun, kadar_sewaktu_lalai, elaun_tetap_lalai
+               FROM senarai_imam_bilal WHERE status = 'Aktif' ORDER BY nama_penuh ASC""",
+            conn
+        )
+        senarai_nama_aktif = df_profil_aktif['nama_penuh'].tolist() if not df_profil_aktif.empty else []
 
-    # ---------------------------------------------------------------------
-    # TAB 1: DAFTAR KEHADIRAN HARIAN (5 WAKTU + SOLAT PILIHAN)
-    # ---------------------------------------------------------------------
-    with tab_el1:
-        if not boleh_tanda:
-            st.warning(
-                f"👁️ Peranan anda (**{user['peranan']}**) adalah untuk semakan audit sahaja dan tidak dibenarkan "
-                "mengubah tandaan kehadiran harian."
-            )
+        # ---------------------------------------------------------------------
+        # TAB 1: DAFTAR KEHADIRAN HARIAN (5 WAKTU + SOLAT PILIHAN)
+        # ---------------------------------------------------------------------
+        with tab_el1:
+            if not boleh_tanda:
+                st.warning(
+                    f"👁️ Peranan anda (**{user['peranan']}**) adalah untuk semakan audit sahaja dan tidak dibenarkan "
+                    "mengubah tandaan kehadiran harian."
+                )
 
-        if not senarai_nama_aktif:
-            st.warning("⚠️ Tiada rekod Imam / Bilal berstatus 'Aktif'. Sila daftarkan nama mereka terlebih dahulu di tab **👥 Daftar & Profil Imam / Bilal**.")
-        else:
-            c_k1, c_k2, c_k3 = st.columns([1.6, 1.2, 1])
-            nama_pegawai_att = c_k1.selectbox(
-                "Pilih Nama Imam / Bilal / Siak (Berdaftar) *",
-                options=senarai_nama_aktif,
-                key="att_nama_pegawai_sel"
-            )
-            profil_sel_row = df_profil_aktif[df_profil_aktif['nama_penuh'] == nama_pegawai_att].iloc[0]
-            jawatan_list_opts = ["Imam Rawatib", "Imam Jemputan / Tarawih", "Bilal / Muazzin", "Siak / Kebersihan Surau"]
-            idx_jwt_att = jawatan_list_opts.index(profil_sel_row['jawatan_utama']) if profil_sel_row['jawatan_utama'] in jawatan_list_opts else 0
-
-            jawatan_att = c_k2.selectbox(
-                "Peranan / Tugas",
-                jawatan_list_opts,
-                index=idx_jwt_att,
-                key=f"att_jawatan_{nama_pegawai_att}"
-            )
-            bulan_att = c_k3.text_input(
-                "Bulan & Tahun (YYYY-MM)",
-                value=masa_sekarang().strftime("%Y-%m"),
-                key="att_bulan"
-            )
-
-            valid_bulan = False
-            thn_att, bln_num_att = masa_sekarang().year, masa_sekarang().month
-            try:
-                parts_b = bulan_att.strip().split("-")
-                if len(parts_b) == 2:
-                    thn_att = int(parts_b[0])
-                    bln_num_att = int(parts_b[1])
-                    if 1 <= bln_num_att <= 12 and 2000 <= thn_att <= 2100:
-                        valid_bulan = True
-            except ValueError:
-                valid_bulan = False
-
-            if not valid_bulan:
-                st.error("Format bulan tidak sah. Sila gunakan format `YYYY-MM` (contoh: `2026-12`).")
+            if not senarai_nama_aktif:
+                st.warning("⚠️ Tiada rekod Imam / Bilal berstatus 'Aktif'. Sila daftarkan nama mereka terlebih dahulu di tab **👥 Daftar & Profil Imam / Bilal**.")
             else:
-                bulan_clean = f"{thn_att:04d}-{bln_num_att:02d}"
-                nama_clean = nama_pegawai_att.strip()
+                c_k1, c_k2, c_k3 = st.columns([1.6, 1.2, 1])
+                nama_pegawai_att = c_k1.selectbox(
+                    "Pilih Nama Imam / Bilal / Siak (Berdaftar) *",
+                    options=senarai_nama_aktif,
+                    key="att_nama_pegawai_sel"
+                )
+                profil_sel_row = df_profil_aktif[df_profil_aktif['nama_penuh'] == nama_pegawai_att].iloc[0]
+                jawatan_list_opts = ["Imam Rawatib", "Imam Jemputan / Tarawih", "Bilal / Muazzin", "Siak / Kebersihan Surau"]
+                idx_jwt_att = jawatan_list_opts.index(profil_sel_row['jawatan_utama']) if profil_sel_row['jawatan_utama'] in jawatan_list_opts else 0
+
+                jawatan_att = c_k2.selectbox(
+                    "Peranan / Tugas",
+                    jawatan_list_opts,
+                    index=idx_jwt_att,
+                    key=f"att_jawatan_{nama_pegawai_att}"
+                )
+                bulan_att = c_k3.text_input(
+                    "Bulan & Tahun (YYYY-MM)",
+                    value=masa_sekarang().strftime("%Y-%m"),
+                    key="att_bulan"
+                )
+
+                valid_bulan = False
+                thn_att, bln_num_att = masa_sekarang().year, masa_sekarang().month
+                try:
+                    parts_b = bulan_att.strip().split("-")
+                    if len(parts_b) == 2:
+                        thn_att = int(parts_b[0])
+                        bln_num_att = int(parts_b[1])
+                        if 1 <= bln_num_att <= 12 and 2000 <= thn_att <= 2100:
+                            valid_bulan = True
+                except ValueError:
+                    valid_bulan = False
+
+                if not valid_bulan:
+                    st.error("Format bulan tidak sah. Sila gunakan format `YYYY-MM` (contoh: `2026-12`).")
+                else:
+                    bulan_clean = f"{thn_att:04d}-{bln_num_att:02d}"
+                    nama_clean = nama_pegawai_att.strip()
+
+                    c = conn.cursor()
+                    c.execute("""
+                        SELECT r.no_baucar_pv, pv.status
+                        FROM rekod_elaun r
+                        JOIN payment_vouchers pv ON r.no_baucar_pv = pv.no_baucar
+                        WHERE r.bulan_elaun = %s AND LOWER(TRIM(r.nama_penerima)) = LOWER(%s)
+                          AND r.jawatan_tugas = %s
+                          AND pv.status IN ('Diluluskan', 'Direkod ke Lejar')
+                        LIMIT 1
+                    """, (bulan_clean, nama_clean, jawatan_att))
+                    lock_row = c.fetchone()
+                    is_locked_by_pv = bool(lock_row is not None)
+
+                    if is_locked_by_pv:
+                        st.warning(
+                            f"🔒 **Rekod Dikunci:** Kehadiran bagi **{nama_clean}** ({bulan_clean}) telah dijana ke Baucar Bayaran "
+                            f"**`{lock_row[0]}`** yang berstatus **{lock_row[1]}**. Untuk meminda kesilapan waktu solat, "
+                            "sila mohon kebenaran edit pada baucar tersebut di menu **🧾 Baucar Bayaran (PV)**."
+                        )
+
+                    opsi_tambahan_lalai = [
+                        "Solat Jumaat",
+                        "Qiamullail",
+                        "Solat Sunat Tarawih",
+                        "Solat Sunat Hari Raya",
+                        "Kuliah Subuh / Maghrib"
+                    ]
+                    c.execute("""
+                        SELECT tarikh, subuh, zohor, asar, maghrib, isyak, solat_pilihan_json
+                        FROM kehadiran_imam
+                        WHERE bulan_tahun = %s AND LOWER(TRIM(nama_pegawai)) = LOWER(%s) AND jawatan_tugas = %s
+                    """, (bulan_clean, nama_clean, jawatan_att))
+                    db_att_rows = c.fetchall()
+
+                    existing_map = {}
+                    saved_extra_cols = set()
+                    for r_att in db_att_rows:
+                        t_str, s_sub, s_zoh, s_asa, s_mag, s_isy, s_json = r_att
+                        extra_dict = {}
+                        if s_json:
+                            try:
+                                extra_dict = json.loads(s_json)
+                                for k_ex in extra_dict.keys():
+                                    saved_extra_cols.add(k_ex)
+                            except Exception:
+                                extra_dict = {}
+                        existing_map[t_str] = {
+                            "Subuh": bool(s_sub),
+                            "Zohor": bool(s_zoh),
+                            "Asar": bool(s_asa),
+                            "Maghrib": bool(s_mag),
+                            "Isyak": bool(s_isy),
+                            "extra": extra_dict
+                        }
+
+                    semua_opsi_pilihan = list(dict.fromkeys(opsi_tambahan_lalai + sorted(saved_extra_cols)))
+                    default_selected_extra = sorted(saved_extra_cols)
+
+                    with st.expander("➕ Tetapan Lajur Solat / Tugas Tambahan (Optional)", expanded=bool(default_selected_extra)):
+                        col_opt1, col_opt2 = st.columns([2, 1])
+                        pilih_lajur_extra = col_opt1.multiselect(
+                            "Pilih lajur tambahan untuk dipaparkan dalam jadual kehadiran bulan ini:",
+                            options=semua_opsi_pilihan,
+                            default=default_selected_extra,
+                            key=f"att_extra_cols_{bulan_clean}_{nama_clean}_{jawatan_att}"
+                        )
+                        lajur_custom = col_opt2.text_input(
+                            "Tambah Nama Tugas Lain (jika tiada dalam senarai):",
+                            placeholder="cth: Solat Gerhana",
+                            key=f"att_custom_col_{bulan_clean}_{nama_clean}_{jawatan_att}"
+                        )
+                        if lajur_custom.strip() and lajur_custom.strip() not in pilih_lajur_extra:
+                            pilih_lajur_extra = pilih_lajur_extra + [lajur_custom.strip()]
+
+                    num_days = calendar.monthrange(thn_att, bln_num_att)[1]
+                    hari_nama_my = ["Isnin", "Selasa", "Rabu", "Khamis", "Jumaat", "Sabtu", "Ahad"]
+                    rows_editor = []
+                    for d_num in range(1, num_days + 1):
+                        dt_curr = date(thn_att, bln_num_att, d_num)
+                        t_iso = dt_curr.strftime("%Y-%m-%d")
+                        rec_day = existing_map.get(t_iso, {})
+                        extra_day = rec_day.get("extra", {})
+
+                        row_item = {
+                            "Tarikh": t_iso,
+                            "Hari": hari_nama_my[dt_curr.weekday()],
+                            "Tarikh Hijrah": _masihi_ke_hijrah(dt_curr),
+                            "Subuh": rec_day.get("Subuh", False),
+                            "Zohor": rec_day.get("Zohor", False),
+                            "Asar": rec_day.get("Asar", False),
+                            "Maghrib": rec_day.get("Maghrib", False),
+                            "Isyak": rec_day.get("Isyak", False),
+                        }
+                        for col_ex in pilih_lajur_extra:
+                            row_item[col_ex] = bool(extra_day.get(col_ex, False))
+                        rows_editor.append(row_item)
+
+                    df_editor_init = pd.DataFrame(rows_editor)
+                    lajur_waktu_aktif = ["Subuh", "Zohor", "Asar", "Maghrib", "Isyak"] + pilih_lajur_extra
+
+                    col_config = {
+                        "Tarikh": st.column_config.TextColumn("Tarikh", disabled=True, width="small"),
+                        "Hari": st.column_config.TextColumn("Hari", disabled=True, width="small"),
+                        "Tarikh Hijrah": st.column_config.TextColumn("Tarikh Hijrah", disabled=True, width="medium"),
+                    }
+                    for lw in lajur_waktu_aktif:
+                        col_config[lw] = st.column_config.CheckboxColumn(lw, default=False, width="small")
+
+                    edited_df = st.data_editor(
+                        df_editor_init,
+                        column_config=col_config,
+                        use_container_width=True,
+                        hide_index=True,
+                        height=440,
+                        disabled=(not boleh_tanda or is_locked_by_pv),
+                        key=f"editor_att_{bulan_clean}_{nama_clean}_{jawatan_att}_{len(pilih_lajur_extra)}"
+                    )
+
+                    jumlah_5_waktu = int(edited_df[["Subuh", "Zohor", "Asar", "Maghrib", "Isyak"]].sum().sum())
+                    jumlah_extra = int(edited_df[pilih_lajur_extra].sum().sum()) if pilih_lajur_extra else 0
+                    jumlah_keseluruhan_waktu = jumlah_5_waktu + jumlah_extra
+
+                    with st.container(border=True):
+                        sm1, sm2, sm3 = st.columns(3)
+                        sm1.metric("Solat Fardu (5 Waktu)", f"{jumlah_5_waktu} waktu")
+                        sm2.metric("Solat / Tugas Tambahan", f"{jumlah_extra} tugas")
+                        sm3.metric("JUMLAH KEHADIRAN BULANAN", f"{jumlah_keseluruhan_waktu} waktu")
+
+                    if boleh_tanda and not is_locked_by_pv:
+                        if st.button("💾 Simpan Rekod Kehadiran Harian", type="primary", use_container_width=True, key="btn_save_daily_att"):
+                            kini_att = masa_sekarang().strftime("%Y-%m-%d %H:%M:%S")
+                            for _, r_ed in edited_df.iterrows():
+                                t_iso_save = r_ed["Tarikh"]
+                                v_sub = 1 if bool(r_ed["Subuh"]) else 0
+                                v_zoh = 1 if bool(r_ed["Zohor"]) else 0
+                                v_asa = 1 if bool(r_ed["Asar"]) else 0
+                                v_mag = 1 if bool(r_ed["Maghrib"]) else 0
+                                v_isy = 1 if bool(r_ed["Isyak"]) else 0
+
+                                extra_save_dict = {}
+                                v_extra_sum = 0
+                                for col_ex in pilih_lajur_extra:
+                                    is_chk = bool(r_ed[col_ex])
+                                    extra_save_dict[col_ex] = is_chk
+                                    if is_chk:
+                                        v_extra_sum += 1
+
+                                tot_hari = v_sub + v_zoh + v_asa + v_mag + v_isy + v_extra_sum
+                                extra_json_str = json.dumps(extra_save_dict) if extra_save_dict else None
+
+                                if tot_hari > 0:
+                                    c.execute("""
+                                        INSERT INTO kehadiran_imam
+                                            (bulan_tahun, tarikh, nama_pegawai, jawatan_tugas, subuh, zohor, asar, maghrib, isyak,
+                                             solat_pilihan_json, jumlah_waktu_hari, dikemaskini_oleh, dikemaskini_pada)
+                                        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                                        ON CONFLICT(tarikh, nama_pegawai, jawatan_tugas) DO UPDATE SET
+                                            subuh=excluded.subuh,
+                                            zohor=excluded.zohor,
+                                            asar=excluded.asar,
+                                            maghrib=excluded.maghrib,
+                                            isyak=excluded.isyak,
+                                            solat_pilihan_json=excluded.solat_pilihan_json,
+                                            jumlah_waktu_hari=excluded.jumlah_waktu_hari,
+                                            dikemaskini_oleh=excluded.dikemaskini_oleh,
+                                            dikemaskini_pada=excluded.dikemaskini_pada
+                                    """, (
+                                        bulan_clean, t_iso_save, nama_clean, jawatan_att,
+                                        v_sub, v_zoh, v_asa, v_mag, v_isy,
+                                        extra_json_str, tot_hari, user['nama_penuh'], kini_att
+                                    ))
+                                else:
+                                    c.execute("""
+                                        DELETE FROM kehadiran_imam
+                                        WHERE tarikh = %s AND LOWER(TRIM(nama_pegawai)) = LOWER(%s) AND jawatan_tugas = %s
+                                    """, (t_iso_save, nama_clean, jawatan_att))
+
+                            conn.commit()
+                            log_audit(
+                                user['nama_penuh'],
+                                "SIMPAN KEHADIRAN IMAM/BILAL",
+                                f"{nama_clean} ({jawatan_att} - {bulan_clean}) | Jumlah Kehadiran: {jumlah_keseluruhan_waktu} waktu"
+                            )
+                            st.success(f"✅ Rekod kehadiran harian bagi **{nama_clean}** ({bulan_clean}) berjaya disimpan (**{jumlah_keseluruhan_waktu} waktu**)!")
+                            st.rerun()
+
+        # ---------------------------------------------------------------------
+        # TAB 2: KIRAAN ELAUN & JANA BAUCAR (PV)
+        # ---------------------------------------------------------------------
+        with tab_el2:
+            if not senarai_nama_aktif:
+                st.warning("⚠️ Sila daftarkan nama Imam / Bilal terlebih dahulu di tab **👥 Daftar & Profil Imam / Bilal**.")
+            else:
+                col_e1, col_e2, col_e3 = st.columns(3)
+                tarikh_elaun = col_e1.date_input("Tarikh Kiraan / Tuntutan Elaun", masa_sekarang(), key="el_tarikh")
+                col_e1.caption(f"📅 {format_tarikh_dwikalendar(tarikh_elaun.strftime('%Y-%m-%d'))}")
+                bulan_elaun = col_e2.text_input("Bulan Bertugas (YYYY-MM)", value=tarikh_elaun.strftime("%Y-%m"), key="el_bulan")
+
+                nama_penerima = col_e3.selectbox(
+                    "Pilih Penerima Elaun (Berdaftar) *",
+                    options=senarai_nama_aktif,
+                    key="el_nama_sel"
+                )
+                p_info = df_profil_aktif[df_profil_aktif['nama_penuh'] == nama_penerima].iloc[0]
+
+                jawatan_opts_el = ["Imam Rawatib", "Imam Jemputan / Tarawih", "Bilal / Muazzin", "Siak / Kebersihan Surau"]
+                idx_jwt_el = jawatan_opts_el.index(p_info['jawatan_utama']) if p_info['jawatan_utama'] in jawatan_opts_el else 0
+
+                col_e4, col_e5, col_e6 = st.columns([1.4, 1, 1])
+                jawatan_tugas = col_e4.selectbox(
+                    "Peranan / Tugas",
+                    jawatan_opts_el,
+                    index=idx_jwt_el,
+                    key=f"el_jawatan_{nama_penerima}"
+                )
 
                 c = conn.cursor()
                 c.execute("""
-                    SELECT r.no_baucar_pv, pv.status
-                    FROM rekod_elaun r
-                    JOIN payment_vouchers pv ON r.no_baucar_pv = pv.no_baucar
-                    WHERE r.bulan_elaun = %s AND LOWER(TRIM(r.nama_penerima)) = LOWER(%s)
-                      AND r.jawatan_tugas = %s
-                      AND pv.status IN ('Diluluskan', 'Direkod ke Lejar')
-                    LIMIT 1
-                """, (bulan_clean, nama_clean, jawatan_att))
-                lock_row = c.fetchone()
-                is_locked_by_pv = bool(lock_row is not None)
-
-                if is_locked_by_pv:
-                    st.warning(
-                        f"🔒 **Rekod Dikunci:** Kehadiran bagi **{nama_clean}** ({bulan_clean}) telah dijana ke Baucar Bayaran "
-                        f"**`{lock_row[0]}`** yang berstatus **{lock_row[1]}**. Untuk meminda kesilapan waktu solat, "
-                        "sila mohon kebenaran edit pada baucar tersebut di menu **🧾 Baucar Bayaran (PV)**."
-                    )
-
-                opsi_tambahan_lalai = [
-                    "Solat Jumaat",
-                    "Qiamullail",
-                    "Solat Sunat Tarawih",
-                    "Solat Sunat Hari Raya",
-                    "Kuliah Subuh / Maghrib"
-                ]
-                c.execute("""
-                    SELECT tarikh, subuh, zohor, asar, maghrib, isyak, solat_pilihan_json
+                    SELECT COALESCE(SUM(jumlah_waktu_hari), 0)
                     FROM kehadiran_imam
                     WHERE bulan_tahun = %s AND LOWER(TRIM(nama_pegawai)) = LOWER(%s) AND jawatan_tugas = %s
-                """, (bulan_clean, nama_clean, jawatan_att))
-                db_att_rows = c.fetchall()
+                """, (bulan_elaun.strip(), nama_penerima.strip(), jawatan_tugas))
+                auto_waktu_db = int(c.fetchone()[0] or 0)
 
-                existing_map = {}
-                saved_extra_cols = set()
-                for r_att in db_att_rows:
-                    t_str, s_sub, s_zoh, s_asa, s_mag, s_isy, s_json = r_att
-                    extra_dict = {}
-                    if s_json:
-                        try:
-                            extra_dict = json.loads(s_json)
-                            for k_ex in extra_dict.keys():
-                                saved_extra_cols.add(k_ex)
-                        except Exception:
-                            extra_dict = {}
-                    existing_map[t_str] = {
-                        "Subuh": bool(s_sub),
-                        "Zohor": bool(s_zoh),
-                        "Asar": bool(s_asa),
-                        "Maghrib": bool(s_mag),
-                        "Isyak": bool(s_isy),
-                        "extra": extra_dict
-                    }
+                if auto_waktu_db > 0:
+                    st.info(f"📋 **Rekod Kehadiran Dikesan:** **{auto_waktu_db} waktu** telah ditanda dalam Daftar Kehadiran Harian bagi **{nama_penerima.strip()}** ({bulan_elaun.strip()}).")
 
-                semua_opsi_pilihan = list(dict.fromkeys(opsi_tambahan_lalai + sorted(saved_extra_cols)))
-                default_selected_extra = sorted(saved_extra_cols)
-
-                with st.expander("➕ Tetapan Lajur Solat / Tugas Tambahan (Optional)", expanded=bool(default_selected_extra)):
-                    col_opt1, col_opt2 = st.columns([2, 1])
-                    pilih_lajur_extra = col_opt1.multiselect(
-                        "Pilih lajur tambahan untuk dipaparkan dalam jadual kehadiran bulan ini:",
-                        options=semua_opsi_pilihan,
-                        default=default_selected_extra,
-                        key=f"att_extra_cols_{bulan_clean}_{nama_clean}_{jawatan_att}"
-                    )
-                    lajur_custom = col_opt2.text_input(
-                        "Tambah Nama Tugas Lain (jika tiada dalam senarai):",
-                        placeholder="cth: Solat Gerhana",
-                        key=f"att_custom_col_{bulan_clean}_{nama_clean}_{jawatan_att}"
-                    )
-                    if lajur_custom.strip() and lajur_custom.strip() not in pilih_lajur_extra:
-                        pilih_lajur_extra = pilih_lajur_extra + [lajur_custom.strip()]
-
-                num_days = calendar.monthrange(thn_att, bln_num_att)[1]
-                hari_nama_my = ["Isnin", "Selasa", "Rabu", "Khamis", "Jumaat", "Sabtu", "Ahad"]
-                rows_editor = []
-                for d_num in range(1, num_days + 1):
-                    dt_curr = date(thn_att, bln_num_att, d_num)
-                    t_iso = dt_curr.strftime("%Y-%m-%d")
-                    rec_day = existing_map.get(t_iso, {})
-                    extra_day = rec_day.get("extra", {})
-
-                    row_item = {
-                        "Tarikh": t_iso,
-                        "Hari": hari_nama_my[dt_curr.weekday()],
-                        "Tarikh Hijrah": _masihi_ke_hijrah(dt_curr),
-                        "Subuh": rec_day.get("Subuh", False),
-                        "Zohor": rec_day.get("Zohor", False),
-                        "Asar": rec_day.get("Asar", False),
-                        "Maghrib": rec_day.get("Maghrib", False),
-                        "Isyak": rec_day.get("Isyak", False),
-                    }
-                    for col_ex in pilih_lajur_extra:
-                        row_item[col_ex] = bool(extra_day.get(col_ex, False))
-                    rows_editor.append(row_item)
-
-                df_editor_init = pd.DataFrame(rows_editor)
-                lajur_waktu_aktif = ["Subuh", "Zohor", "Asar", "Maghrib", "Isyak"] + pilih_lajur_extra
-
-                col_config = {
-                    "Tarikh": st.column_config.TextColumn("Tarikh", disabled=True, width="small"),
-                    "Hari": st.column_config.TextColumn("Hari", disabled=True, width="small"),
-                    "Tarikh Hijrah": st.column_config.TextColumn("Tarikh Hijrah", disabled=True, width="medium"),
-                }
-                for lw in lajur_waktu_aktif:
-                    col_config[lw] = st.column_config.CheckboxColumn(lw, default=False, width="small")
-
-                edited_df = st.data_editor(
-                    df_editor_init,
-                    column_config=col_config,
-                    use_container_width=True,
-                    hide_index=True,
-                    height=440,
-                    disabled=(not boleh_tanda or is_locked_by_pv),
-                    key=f"editor_att_{bulan_clean}_{nama_clean}_{jawatan_att}_{len(pilih_lajur_extra)}"
+                bil_waktu = col_e5.number_input(
+                    "Bilangan Waktu / Kehadiran",
+                    min_value=0,
+                    value=auto_waktu_db,
+                    step=1,
+                    key=f"el_waktu_{bulan_elaun.strip()}_{nama_penerima.strip()}_{jawatan_tugas}_{auto_waktu_db}"
+                )
+                kadar_sewaktu = col_e6.number_input(
+                    "Kadar Sewaktu (RM)",
+                    min_value=0.0,
+                    value=float(p_info['kadar_sewaktu_lalai'] or 10.0),
+                    step=1.0,
+                    format="%.2f",
+                    key=f"el_kadar_{nama_penerima}"
                 )
 
-                jumlah_5_waktu = int(edited_df[["Subuh", "Zohor", "Asar", "Maghrib", "Isyak"]].sum().sum())
-                jumlah_extra = int(edited_df[pilih_lajur_extra].sum().sum()) if pilih_lajur_extra else 0
-                jumlah_keseluruhan_waktu = jumlah_5_waktu + jumlah_extra
+                col_e7, col_e8 = st.columns([1, 2])
+                elaun_tetap = col_e7.number_input(
+                    "Elaun Tetap Bulanan (RM)",
+                    min_value=0.0,
+                    value=float(p_info['elaun_tetap_lalai'] or 0.0),
+                    step=10.0,
+                    format="%.2f",
+                    key=f"el_tetap_{nama_penerima}"
+                )
+                bank_hint = f" ({p_info['nama_bank']}: {p_info['no_akaun']})" if p_info['no_akaun'] and p_info['no_akaun'] != "-" else ""
+                catatan_el = col_e8.text_input(
+                    "Catatan / Butiran Tambahan",
+                    value=f"Elaun {jawatan_tugas} bulan {bulan_elaun.strip()}{bank_hint}",
+                    key=f"el_catatan_{nama_penerima}_{bulan_elaun.strip()}"
+                )
+
+                jumlah_waktu_rm = bil_waktu * kadar_sewaktu
+                jumlah_keseluruhan = jumlah_waktu_rm + elaun_tetap
 
                 with st.container(border=True):
-                    sm1, sm2, sm3 = st.columns(3)
-                    sm1.metric("Solat Fardu (5 Waktu)", f"{jumlah_5_waktu} waktu")
-                    sm2.metric("Solat / Tugas Tambahan", f"{jumlah_extra} tugas")
-                    sm3.metric("JUMLAH KEHADIRAN BULANAN", f"{jumlah_keseluruhan_waktu} waktu")
+                    m1, m2, m3 = st.columns(3)
+                    m1.metric("Elaun Kehadiran Waktu", f"RM {jumlah_waktu_rm:,.2f}", delta=f"{bil_waktu} waktu x RM {kadar_sewaktu:,.2f}")
+                    m2.metric("Elaun Tetap Bulanan", f"RM {elaun_tetap:,.2f}")
+                    m3.metric("JUMLAH ELAUN BERSIH", f"RM {jumlah_keseluruhan:,.2f}")
 
-                if boleh_tanda and not is_locked_by_pv:
-                    if st.button("💾 Simpan Rekod Kehadiran Harian", type="primary", use_container_width=True, key="btn_save_daily_att"):
-                        kini_att = masa_sekarang().strftime("%Y-%m-%d %H:%M:%S")
-                        for _, r_ed in edited_df.iterrows():
-                            t_iso_save = r_ed["Tarikh"]
-                            v_sub = 1 if bool(r_ed["Subuh"]) else 0
-                            v_zoh = 1 if bool(r_ed["Zohor"]) else 0
-                            v_asa = 1 if bool(r_ed["Asar"]) else 0
-                            v_mag = 1 if bool(r_ed["Maghrib"]) else 0
-                            v_isy = 1 if bool(r_ed["Isyak"]) else 0
+                if not user['can_modify']:
+                    st.warning("Peranan anda adalah 'Paparan Sahaja'. Hanya Bendahari atau Admin dibenarkan menyimpan rekod elaun dan menjana Baucar Bayaran.")
+                else:
+                    jana_pv_sekali = st.checkbox(
+                        "🧾 Jana terus draf Baucar Bayaran (PV) berstatus 'Menunggu Kelulusan' selepas simpan",
+                        value=True,
+                        key="el_chk_jana_pv"
+                    )
+                    df_kat_el = pd.read_sql_query("SELECT nama FROM kategori WHERE jenis LIKE '%Keluar%' ORDER BY nama ASC", conn)
+                    kat_el_opts = df_kat_el['nama'].tolist() if not df_kat_el.empty else ["Bayaran Saguhati Imam / Bilal / Siak"]
+                    default_idx = 0
+                    for idx_k, k_nm in enumerate(kat_el_opts):
+                        if "imam" in k_nm.lower() or "bilal" in k_nm.lower():
+                            default_idx = idx_k
+                            break
 
-                            extra_save_dict = {}
-                            v_extra_sum = 0
-                            for col_ex in pilih_lajur_extra:
-                                is_chk = bool(r_ed[col_ex])
-                                extra_save_dict[col_ex] = is_chk
-                                if is_chk:
-                                    v_extra_sum += 1
+                    col_k_el1, col_k_el2 = st.columns(2)
+                    kat_pv_elaun = col_k_el1.selectbox("Kategori Perbelanjaan (Untuk Baucar PV)", kat_el_opts, index=default_idx, key="el_kat_pv")
+                    kaedah_pv_elaun = col_k_el2.selectbox("Kaedah Bayaran", ["Tunai", "Pindahan Bank (Online)", "Cek"], key="el_kaedah_pv")
 
-                            tot_hari = v_sub + v_zoh + v_asa + v_mag + v_isy + v_extra_sum
-                            extra_json_str = json.dumps(extra_save_dict) if extra_save_dict else None
-
-                            if tot_hari > 0:
-                                c.execute("""
-                                    INSERT INTO kehadiran_imam
-                                        (bulan_tahun, tarikh, nama_pegawai, jawatan_tugas, subuh, zohor, asar, maghrib, isyak,
-                                         solat_pilihan_json, jumlah_waktu_hari, dikemaskini_oleh, dikemaskini_pada)
-                                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-                                    ON CONFLICT(tarikh, nama_pegawai, jawatan_tugas) DO UPDATE SET
-                                        subuh=excluded.subuh,
-                                        zohor=excluded.zohor,
-                                        asar=excluded.asar,
-                                        maghrib=excluded.maghrib,
-                                        isyak=excluded.isyak,
-                                        solat_pilihan_json=excluded.solat_pilihan_json,
-                                        jumlah_waktu_hari=excluded.jumlah_waktu_hari,
-                                        dikemaskini_oleh=excluded.dikemaskini_oleh,
-                                        dikemaskini_pada=excluded.dikemaskini_pada
-                                """, (
-                                    bulan_clean, t_iso_save, nama_clean, jawatan_att,
-                                    v_sub, v_zoh, v_asa, v_mag, v_isy,
-                                    extra_json_str, tot_hari, user['nama_penuh'], kini_att
-                                ))
-                            else:
-                                c.execute("""
-                                    DELETE FROM kehadiran_imam
-                                    WHERE tarikh = %s AND LOWER(TRIM(nama_pegawai)) = LOWER(%s) AND jawatan_tugas = %s
-                                """, (t_iso_save, nama_clean, jawatan_att))
-
-                        conn.commit()
-                        log_audit(
-                            user['nama_penuh'],
-                            "SIMPAN KEHADIRAN IMAM/BILAL",
-                            f"{nama_clean} ({jawatan_att} - {bulan_clean}) | Jumlah Kehadiran: {jumlah_keseluruhan_waktu} waktu"
-                        )
-                        st.success(f"✅ Rekod kehadiran harian bagi **{nama_clean}** ({bulan_clean}) berjaya disimpan (**{jumlah_keseluruhan_waktu} waktu**)!")
-                        st.rerun()
-
-    # ---------------------------------------------------------------------
-    # TAB 2: KIRAAN ELAUN & JANA BAUCAR (PV)
-    # ---------------------------------------------------------------------
-    with tab_el2:
-        if not senarai_nama_aktif:
-            st.warning("⚠️ Sila daftarkan nama Imam / Bilal terlebih dahulu di tab **👥 Daftar & Profil Imam / Bilal**.")
-        else:
-            col_e1, col_e2, col_e3 = st.columns(3)
-            tarikh_elaun = col_e1.date_input("Tarikh Kiraan / Tuntutan Elaun", masa_sekarang(), key="el_tarikh")
-            col_e1.caption(f"📅 {format_tarikh_dwikalendar(tarikh_elaun.strftime('%Y-%m-%d'))}")
-            bulan_elaun = col_e2.text_input("Bulan Bertugas (YYYY-MM)", value=tarikh_elaun.strftime("%Y-%m"), key="el_bulan")
-
-            nama_penerima = col_e3.selectbox(
-                "Pilih Penerima Elaun (Berdaftar) *",
-                options=senarai_nama_aktif,
-                key="el_nama_sel"
-            )
-            p_info = df_profil_aktif[df_profil_aktif['nama_penuh'] == nama_penerima].iloc[0]
-
-            jawatan_opts_el = ["Imam Rawatib", "Imam Jemputan / Tarawih", "Bilal / Muazzin", "Siak / Kebersihan Surau"]
-            idx_jwt_el = jawatan_opts_el.index(p_info['jawatan_utama']) if p_info['jawatan_utama'] in jawatan_opts_el else 0
-
-            col_e4, col_e5, col_e6 = st.columns([1.4, 1, 1])
-            jawatan_tugas = col_e4.selectbox(
-                "Peranan / Tugas",
-                jawatan_opts_el,
-                index=idx_jwt_el,
-                key=f"el_jawatan_{nama_penerima}"
-            )
-
-            c = conn.cursor()
-            c.execute("""
-                SELECT COALESCE(SUM(jumlah_waktu_hari), 0)
-                FROM kehadiran_imam
-                WHERE bulan_tahun = %s AND LOWER(TRIM(nama_pegawai)) = LOWER(%s) AND jawatan_tugas = %s
-            """, (bulan_elaun.strip(), nama_penerima.strip(), jawatan_tugas))
-            auto_waktu_db = int(c.fetchone()[0] or 0)
-
-            if auto_waktu_db > 0:
-                st.info(f"📋 **Rekod Kehadiran Dikesan:** **{auto_waktu_db} waktu** telah ditanda dalam Daftar Kehadiran Harian bagi **{nama_penerima.strip()}** ({bulan_elaun.strip()}).")
-
-            bil_waktu = col_e5.number_input(
-                "Bilangan Waktu / Kehadiran",
-                min_value=0,
-                value=auto_waktu_db,
-                step=1,
-                key=f"el_waktu_{bulan_elaun.strip()}_{nama_penerima.strip()}_{jawatan_tugas}_{auto_waktu_db}"
-            )
-            kadar_sewaktu = col_e6.number_input(
-                "Kadar Sewaktu (RM)",
-                min_value=0.0,
-                value=float(p_info['kadar_sewaktu_lalai'] or 10.0),
-                step=1.0,
-                format="%.2f",
-                key=f"el_kadar_{nama_penerima}"
-            )
-
-            col_e7, col_e8 = st.columns([1, 2])
-            elaun_tetap = col_e7.number_input(
-                "Elaun Tetap Bulanan (RM)",
-                min_value=0.0,
-                value=float(p_info['elaun_tetap_lalai'] or 0.0),
-                step=10.0,
-                format="%.2f",
-                key=f"el_tetap_{nama_penerima}"
-            )
-            bank_hint = f" ({p_info['nama_bank']}: {p_info['no_akaun']})" if p_info['no_akaun'] and p_info['no_akaun'] != "-" else ""
-            catatan_el = col_e8.text_input(
-                "Catatan / Butiran Tambahan",
-                value=f"Elaun {jawatan_tugas} bulan {bulan_elaun.strip()}{bank_hint}",
-                key=f"el_catatan_{nama_penerima}_{bulan_elaun.strip()}"
-            )
-
-            jumlah_waktu_rm = bil_waktu * kadar_sewaktu
-            jumlah_keseluruhan = jumlah_waktu_rm + elaun_tetap
-
-            with st.container(border=True):
-                m1, m2, m3 = st.columns(3)
-                m1.metric("Elaun Kehadiran Waktu", f"RM {jumlah_waktu_rm:,.2f}", delta=f"{bil_waktu} waktu x RM {kadar_sewaktu:,.2f}")
-                m2.metric("Elaun Tetap Bulanan", f"RM {elaun_tetap:,.2f}")
-                m3.metric("JUMLAH ELAUN BERSIH", f"RM {jumlah_keseluruhan:,.2f}")
-
-            if not user['can_modify']:
-                st.warning("Peranan anda adalah 'Paparan Sahaja'. Hanya Bendahari atau Admin dibenarkan menyimpan rekod elaun dan menjana Baucar Bayaran.")
-            else:
-                jana_pv_sekali = st.checkbox(
-                    "🧾 Jana terus draf Baucar Bayaran (PV) berstatus 'Menunggu Kelulusan' selepas simpan",
-                    value=True,
-                    key="el_chk_jana_pv"
-                )
-                df_kat_el = pd.read_sql_query("SELECT nama FROM kategori WHERE jenis LIKE '%Keluar%' ORDER BY nama ASC", conn)
-                kat_el_opts = df_kat_el['nama'].tolist() if not df_kat_el.empty else ["Bayaran Saguhati Imam / Bilal / Siak"]
-                default_idx = 0
-                for idx_k, k_nm in enumerate(kat_el_opts):
-                    if "imam" in k_nm.lower() or "bilal" in k_nm.lower():
-                        default_idx = idx_k
-                        break
-
-                col_k_el1, col_k_el2 = st.columns(2)
-                kat_pv_elaun = col_k_el1.selectbox("Kategori Perbelanjaan (Untuk Baucar PV)", kat_el_opts, index=default_idx, key="el_kat_pv")
-                kaedah_pv_elaun = col_k_el2.selectbox("Kaedah Bayaran", ["Tunai", "Pindahan Bank (Online)", "Cek"], key="el_kaedah_pv")
-
-                if st.button("💾 Simpan Rekod Kiraan Elaun", type="primary", use_container_width=True, key="btn_simpan_elaun"):
-                    if jumlah_keseluruhan <= 0:
-                        st.error("Jumlah elaun mestilah lebih besar daripada RM 0.00!")
-                    else:
-                        thn_el = tarikh_elaun.strftime("%Y")
-                        if get_tahun_status(thn_el) == 'Tutup' and not user['is_admin']:
-                            st.error(f"Tahun kewangan {thn_el} telah DITUTUP.")
+                    if st.button("💾 Simpan Rekod Kiraan Elaun", type="primary", use_container_width=True, key="btn_simpan_elaun"):
+                        if jumlah_keseluruhan <= 0:
+                            st.error("Jumlah elaun mestilah lebih besar daripada RM 0.00!")
                         else:
-                            kini_el = masa_sekarang().strftime("%Y-%m-%d %H:%M:%S")
-                            no_pv_dijana = None
-                            butiran_ringkas = (
-                                f"Elaun {jawatan_tugas} ({bulan_elaun.strip()}): "
-                                f"{bil_waktu} waktu x RM{kadar_sewaktu:,.2f} + Tetap RM{elaun_tetap:,.2f}"
-                            )
-                            if catatan_el.strip():
-                                butiran_ringkas += f" | {catatan_el.strip()}"
-
-                            if jana_pv_sekali:
-                                no_pv_dijana = jana_no_baucar_seterusnya(thn_el)
-                                c.execute("""INSERT INTO payment_vouchers
-                                    (no_baucar, tarikh_baucar, nama_penerima, no_rujukan, kategori, butiran, amaun, kaedah_bayaran, status, dicipta_oleh, dicipta_pada)
-                                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, 'Menunggu Kelulusan', %s, %s)""",
-                                    (no_pv_dijana, tarikh_elaun.strftime("%Y-%m-%d"), nama_penerima.strip(),
-                                     f"ELAUN-{bulan_elaun.strip()}", kat_pv_elaun, butiran_ringkas,
-                                     jumlah_keseluruhan, kaedah_pv_elaun, user['nama_penuh'], kini_el))
-
-                            c.execute("""INSERT INTO rekod_elaun
-                                (tarikh_rekod, bulan_elaun, nama_penerima, jawatan_tugas, bilangan_waktu,
-                                 kadar_sewaktu, elaun_tetap, jumlah_elaun, catatan, no_baucar_pv, dicipta_oleh, dicipta_pada)
-                                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
-                                (tarikh_elaun.strftime("%Y-%m-%d"), bulan_elaun.strip(), nama_penerima.strip(),
-                                 jawatan_tugas, int(bil_waktu), float(kadar_sewaktu), float(elaun_tetap),
-                                 float(jumlah_keseluruhan), catatan_el.strip(), no_pv_dijana, user['nama_penuh'], kini_el))
-                            conn.commit()
-
-                            log_audit(
-                                user['nama_penuh'],
-                                "KIRAAN ELAUN IMAM/BILAL",
-                                f"{nama_penerima.strip()} ({jawatan_tugas} - {bulan_elaun.strip()}) | RM{jumlah_keseluruhan:,.2f}" +
-                                (f" | Dijana PV: {no_pv_dijana}" if no_pv_dijana else "")
-                            )
-                            if no_pv_dijana:
-                                st.success(f"✅ Rekod elaun disimpan dan Baucar Bayaran **{no_pv_dijana}** (RM {jumlah_keseluruhan:,.2f}) telah dihantar untuk kelulusan!")
+                            thn_el = tarikh_elaun.strftime("%Y")
+                            if get_tahun_status(thn_el) == 'Tutup' and not user['is_admin']:
+                                st.error(f"Tahun kewangan {thn_el} telah DITUTUP.")
                             else:
-                                st.success(f"✅ Rekod kiraan elaun bagi **{nama_penerima.strip()}** (RM {jumlah_keseluruhan:,.2f}) berjaya disimpan!")
-                            st.rerun()
+                                kini_el = masa_sekarang().strftime("%Y-%m-%d %H:%M:%S")
+                                no_pv_dijana = None
+                                butiran_ringkas = (
+                                    f"Elaun {jawatan_tugas} ({bulan_elaun.strip()}): "
+                                    f"{bil_waktu} waktu x RM{kadar_sewaktu:,.2f} + Tetap RM{elaun_tetap:,.2f}"
+                                )
+                                if catatan_el.strip():
+                                    butiran_ringkas += f" | {catatan_el.strip()}"
 
-    # ---------------------------------------------------------------------
-    # TAB 3: DAFTAR & PROFIL INDUK IMAM / BILAL / SIAK
-    # ---------------------------------------------------------------------
-    with tab_el3:
-        st.markdown("##### 👥 Direktori & Rekod Profil Imam / Bilal / Siak")
-        st.caption("Daftarkan maklumat peribadi, akaun bank, dan kadar elaun tetap/sewaktu bagi setiap Imam, Bilal, atau Siak.")
+                                if jana_pv_sekali:
+                                    no_pv_dijana = jana_no_baucar_seterusnya(thn_el)
+                                    c.execute("""INSERT INTO payment_vouchers
+                                        (no_baucar, tarikh_baucar, nama_penerima, no_rujukan, kategori, butiran, amaun, kaedah_bayaran, status, dicipta_oleh, dicipta_pada)
+                                        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, 'Menunggu Kelulusan', %s, %s)""",
+                                        (no_pv_dijana, tarikh_elaun.strftime("%Y-%m-%d"), nama_penerima.strip(),
+                                         f"ELAUN-{bulan_elaun.strip()}", kat_pv_elaun, butiran_ringkas,
+                                         jumlah_keseluruhan, kaedah_pv_elaun, user['nama_penuh'], kini_el))
 
-        df_all_imam = pd.read_sql_query(
-            """SELECT id, nama_penuh, no_kp, no_telefon, jawatan_utama, nama_bank, no_akaun,
-                      kadar_sewaktu_lalai, elaun_tetap_lalai, status
-               FROM senarai_imam_bilal ORDER BY id ASC""",
-            conn
-        )
-
-        if not df_all_imam.empty:
-            df_imam_disp = df_all_imam.copy()
-            df_imam_disp['Status'] = df_imam_disp['status'].apply(lambda s: "🟢 Aktif" if s == "Aktif" else "🔴 Tidak Aktif")
-            st.dataframe(
-                df_imam_disp[['id', 'nama_penuh', 'jawatan_utama', 'no_telefon', 'nama_bank', 'no_akaun', 'kadar_sewaktu_lalai', 'elaun_tetap_lalai', 'Status']].rename(columns={
-                    'id': 'ID', 'nama_penuh': 'Nama Penuh', 'jawatan_utama': 'Jawatan Utama',
-                    'no_telefon': 'No. Telefon', 'nama_bank': 'Bank', 'no_akaun': 'No. Akaun',
-                    'kadar_sewaktu_lalai': 'Kadar/Waktu (RM)', 'elaun_tetap_lalai': 'Elaun Tetap (RM)'
-                }).style.format({
-                    "Kadar/Waktu (RM)": "RM {:,.2f}",
-                    "Elaun Tetap (RM)": "RM {:,.2f}"
-                }),
-                use_container_width=True, hide_index=True
-            )
-
-        if user['can_modify'] or boleh_tanda:
-            with st.expander("➕ Daftar Nama Imam / Bilal / Siak Baharu", expanded=df_all_imam.empty):
-                with st.form("form_daftar_imam_baharu", clear_on_submit=True):
-                    di1, di2, di3 = st.columns([2, 1.2, 1.2])
-                    reg_nama = di1.text_input("Nama Penuh (Beserta Gelaran) *", placeholder="cth: Ustaz Mohd Firdaus bin Ahmad")
-                    reg_jawatan = di2.selectbox("Jawatan Utama *", ["Imam Rawatib", "Imam Jemputan / Tarawih", "Bilal / Muazzin", "Siak / Kebersihan Surau"])
-                    reg_status = di3.selectbox("Status", ["Aktif", "Tidak Aktif"])
-
-                    di4, di5, di6 = st.columns(3)
-                    reg_nokp = di4.text_input("No. Kad Pengenalan (Pilihan)", placeholder="cth: 800101-10-XXXX")
-                    reg_tel = di5.text_input("No. Telefon", placeholder="cth: 012-3456789")
-                    reg_bank = di6.text_input("Nama Bank", placeholder="cth: Maybank / Bank Islam")
-
-                    di7, di8, di9 = st.columns([1.4, 1, 1])
-                    reg_akaun = di7.text_input("No. Akaun Bank", placeholder="cth: 162012345678")
-                    reg_kadar = di8.number_input("Kadar Sewaktu Lalai (RM)", min_value=0.0, value=10.0, step=1.0, format="%.2f")
-                    reg_tetap = di9.number_input("Elaun Tetap Bulanan (RM)", min_value=0.0, value=0.0, step=10.0, format="%.2f")
-
-                    if st.form_submit_button("💾 Simpan Pendaftaran Imam / Bilal", type="primary", use_container_width=True):
-                        if not reg_nama.strip():
-                            st.error("Sila masukkan nama penuh Imam / Bilal!")
-                        else:
-                            try:
-                                c = conn.cursor()
-                                c.execute("""INSERT INTO senarai_imam_bilal
-                                    (nama_penuh, no_kp, no_telefon, jawatan_utama, nama_bank, no_akaun, kadar_sewaktu_lalai, elaun_tetap_lalai, status, dicipta_oleh, dicipta_pada)
-                                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
-                                    (reg_nama.strip(), reg_nokp.strip() or "-", reg_tel.strip() or "-",
-                                     reg_jawatan, reg_bank.strip() or "-", reg_akaun.strip() or "-",
-                                     float(reg_kadar), float(reg_tetap), reg_status,
-                                     user['nama_penuh'], masa_sekarang().strftime("%Y-%m-%d %H:%M:%S")))
+                                c.execute("""INSERT INTO rekod_elaun
+                                    (tarikh_rekod, bulan_elaun, nama_penerima, jawatan_tugas, bilangan_waktu,
+                                     kadar_sewaktu, elaun_tetap, jumlah_elaun, catatan, no_baucar_pv, dicipta_oleh, dicipta_pada)
+                                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
+                                    (tarikh_elaun.strftime("%Y-%m-%d"), bulan_elaun.strip(), nama_penerima.strip(),
+                                     jawatan_tugas, int(bil_waktu), float(kadar_sewaktu), float(elaun_tetap),
+                                     float(jumlah_keseluruhan), catatan_el.strip(), no_pv_dijana, user['nama_penuh'], kini_el))
                                 conn.commit()
-                                log_audit(user['nama_penuh'], "DAFTAR IMAM/BILAL", f"Didaftarkan: {reg_nama.strip()} ({reg_jawatan})")
-                                st.success(f"✅ **{reg_nama.strip()}** berjaya didaftarkan ke dalam direktori surau!")
-                                st.rerun()
-                            except DBIntegrityError:
 
-                                conn.rollback()
-                                st.error("Nama ini sudah wujud dalam senarai direktori!")
+                                log_audit(
+                                    user['nama_penuh'],
+                                    "KIRAAN ELAUN IMAM/BILAL",
+                                    f"{nama_penerima.strip()} ({jawatan_tugas} - {bulan_elaun.strip()}) | RM{jumlah_keseluruhan:,.2f}" +
+                                    (f" | Dijana PV: {no_pv_dijana}" if no_pv_dijana else "")
+                                )
+                                if no_pv_dijana:
+                                    st.success(f"✅ Rekod elaun disimpan dan Baucar Bayaran **{no_pv_dijana}** (RM {jumlah_keseluruhan:,.2f}) telah dihantar untuk kelulusan!")
+                                else:
+                                    st.success(f"✅ Rekod kiraan elaun bagi **{nama_penerima.strip()}** (RM {jumlah_keseluruhan:,.2f}) berjaya disimpan!")
+                                st.rerun()
+
+        # ---------------------------------------------------------------------
+        # TAB 3: DAFTAR & PROFIL INDUK IMAM / BILAL / SIAK
+        # ---------------------------------------------------------------------
+        with tab_el3:
+            st.markdown("##### 👥 Direktori & Rekod Profil Imam / Bilal / Siak")
+            st.caption("Daftarkan maklumat peribadi, akaun bank, dan kadar elaun tetap/sewaktu bagi setiap Imam, Bilal, atau Siak.")
+
+            df_all_imam = pd.read_sql_query(
+                """SELECT id, nama_penuh, no_kp, no_telefon, jawatan_utama, nama_bank, no_akaun,
+                          kadar_sewaktu_lalai, elaun_tetap_lalai, status
+                   FROM senarai_imam_bilal ORDER BY id ASC""",
+                conn
+            )
 
             if not df_all_imam.empty:
-                with st.expander("✏️ Kemaskini Profil / Kadar Elaun / Status Imam & Bilal"):
-                    imam_map = {f"#{r['id']} - {r['nama_penuh']} ({r['jawatan_utama']})": r for _, r in df_all_imam.iterrows()}
-                    sel_imam_lbl = st.selectbox("Pilih Profil untuk Dikemaskini:", list(imam_map.keys()), key="sel_edit_imam_prof")
-                    im_t = imam_map[sel_imam_lbl]
+                df_imam_disp = df_all_imam.copy()
+                df_imam_disp['Status'] = df_imam_disp['status'].apply(lambda s: "🟢 Aktif" if s == "Aktif" else "🔴 Tidak Aktif")
+                st.dataframe(
+                    df_imam_disp[['id', 'nama_penuh', 'jawatan_utama', 'no_telefon', 'nama_bank', 'no_akaun', 'kadar_sewaktu_lalai', 'elaun_tetap_lalai', 'Status']].rename(columns={
+                        'id': 'ID', 'nama_penuh': 'Nama Penuh', 'jawatan_utama': 'Jawatan Utama',
+                        'no_telefon': 'No. Telefon', 'nama_bank': 'Bank', 'no_akaun': 'No. Akaun',
+                        'kadar_sewaktu_lalai': 'Kadar/Waktu (RM)', 'elaun_tetap_lalai': 'Elaun Tetap (RM)'
+                    }).style.format({
+                        "Kadar/Waktu (RM)": "RM {:,.2f}",
+                        "Elaun Tetap (RM)": "RM {:,.2f}"
+                    }),
+                    use_container_width=True, hide_index=True
+                )
 
-                    with st.form("form_edit_imam_prof"):
-                        ei1, ei2, ei3 = st.columns([2, 1.2, 1.2])
-                        up_im_nama = ei1.text_input("Nama Penuh", value=im_t['nama_penuh'])
-                        j_list_im = ["Imam Rawatib", "Imam Jemputan / Tarawih", "Bilal / Muazzin", "Siak / Kebersihan Surau"]
-                        up_im_jwt = ei2.selectbox("Jawatan Utama", j_list_im, index=j_list_im.index(im_t['jawatan_utama']) if im_t['jawatan_utama'] in j_list_im else 0)
-                        up_im_st = ei3.selectbox("Status", ["Aktif", "Tidak Aktif"], index=0 if im_t['status'] == "Aktif" else 1)
+            if user['can_modify'] or boleh_tanda:
+                with st.expander("➕ Daftar Nama Imam / Bilal / Siak Baharu", expanded=df_all_imam.empty):
+                    with st.form("form_daftar_imam_baharu", clear_on_submit=True):
+                        di1, di2, di3 = st.columns([2, 1.2, 1.2])
+                        reg_nama = di1.text_input("Nama Penuh (Beserta Gelaran) *", placeholder="cth: Ustaz Mohd Firdaus bin Ahmad")
+                        reg_jawatan = di2.selectbox("Jawatan Utama *", ["Imam Rawatib", "Imam Jemputan / Tarawih", "Bilal / Muazzin", "Siak / Kebersihan Surau"])
+                        reg_status = di3.selectbox("Status", ["Aktif", "Tidak Aktif"])
 
-                        ei4, ei5, ei6 = st.columns(3)
-                        up_im_kp = ei4.text_input("No. Kad Pengenalan", value=im_t['no_kp'] or "")
-                        up_im_tel = ei5.text_input("No. Telefon", value=im_t['no_telefon'] or "")
-                        up_im_bank = ei6.text_input("Nama Bank", value=im_t['nama_bank'] or "")
+                        di4, di5, di6 = st.columns(3)
+                        reg_nokp = di4.text_input("No. Kad Pengenalan (Pilihan)", placeholder="cth: 800101-10-XXXX")
+                        reg_tel = di5.text_input("No. Telefon", placeholder="cth: 012-3456789")
+                        reg_bank = di6.text_input("Nama Bank", placeholder="cth: Maybank / Bank Islam")
 
-                        ei7, ei8, ei9 = st.columns([1.4, 1, 1])
-                        up_im_ak = ei7.text_input("No. Akaun Bank", value=im_t['no_akaun'] or "")
-                        up_im_kadar = ei8.number_input("Kadar Sewaktu (RM)", min_value=0.0, value=float(im_t['kadar_sewaktu_lalai'] or 0.0), step=1.0, format="%.2f")
-                        up_im_tetap = ei9.number_input("Elaun Tetap Bulanan (RM)", min_value=0.0, value=float(im_t['elaun_tetap_lalai'] or 0.0), step=10.0, format="%.2f")
+                        di7, di8, di9 = st.columns([1.4, 1, 1])
+                        reg_akaun = di7.text_input("No. Akaun Bank", placeholder="cth: 162012345678")
+                        reg_kadar = di8.number_input("Kadar Sewaktu Lalai (RM)", min_value=0.0, value=10.0, step=1.0, format="%.2f")
+                        reg_tetap = di9.number_input("Elaun Tetap Bulanan (RM)", min_value=0.0, value=0.0, step=10.0, format="%.2f")
 
-                        if st.form_submit_button("💾 Simpan Kemaskini Profil", type="primary", use_container_width=True):
-                            if up_im_nama.strip():
+                        if st.form_submit_button("💾 Simpan Pendaftaran Imam / Bilal", type="primary", use_container_width=True):
+                            if not reg_nama.strip():
+                                st.error("Sila masukkan nama penuh Imam / Bilal!")
+                            else:
                                 try:
                                     c = conn.cursor()
-                                    nama_lama = im_t['nama_penuh']
-                                    nama_baru_im = up_im_nama.strip()
-                                    c.execute("""UPDATE senarai_imam_bilal
-                                        SET nama_penuh=%s, no_kp=%s, no_telefon=%s, jawatan_utama=%s, nama_bank=%s, no_akaun=%s,
-                                            kadar_sewaktu_lalai=%s, elaun_tetap_lalai=%s, status=%s
-                                        WHERE id=%s""",
-                                        (nama_baru_im, up_im_kp.strip(), up_im_tel.strip(), up_im_jwt,
-                                         up_im_bank.strip(), up_im_ak.strip(), float(up_im_kadar), float(up_im_tetap),
-                                         up_im_st, int(im_t['id'])))
-                                    if nama_baru_im != nama_lama:
-                                        c.execute("UPDATE kehadiran_imam SET nama_pegawai = %s WHERE nama_pegawai = %s", (nama_baru_im, nama_lama))
-                                        c.execute("UPDATE rekod_elaun SET nama_penerima = %s WHERE nama_penerima = %s", (nama_baru_im, nama_lama))
+                                    c.execute("""INSERT INTO senarai_imam_bilal
+                                        (nama_penuh, no_kp, no_telefon, jawatan_utama, nama_bank, no_akaun, kadar_sewaktu_lalai, elaun_tetap_lalai, status, dicipta_oleh, dicipta_pada)
+                                        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
+                                        (reg_nama.strip(), reg_nokp.strip() or "-", reg_tel.strip() or "-",
+                                         reg_jawatan, reg_bank.strip() or "-", reg_akaun.strip() or "-",
+                                         float(reg_kadar), float(reg_tetap), reg_status,
+                                         user['nama_penuh'], masa_sekarang().strftime("%Y-%m-%d %H:%M:%S")))
                                     conn.commit()
-                                    log_audit(user['nama_penuh'], "KEMASKINI PROFIL IMAM/BILAL", f"Profil #{im_t['id']} ({nama_baru_im}) dikemaskini.")
-                                    st.success("Profil berjaya dikemaskini!")
+                                    log_audit(user['nama_penuh'], "DAFTAR IMAM/BILAL", f"Didaftarkan: {reg_nama.strip()} ({reg_jawatan})")
+                                    st.success(f"✅ **{reg_nama.strip()}** berjaya didaftarkan ke dalam direktori surau!")
                                     st.rerun()
                                 except DBIntegrityError:
 
                                     conn.rollback()
-                                    st.error("Nama tersebut sudah digunakan oleh rekod lain!")
+                                    st.error("Nama ini sudah wujud dalam senarai direktori!")
 
-        # Paparan Rekod Individu Mengikut Nama Imam / Bilal Dipilih
-        if not df_all_imam.empty:
-            st.divider()
-            st.markdown("##### 🗂️ Rekod Individu & Sejarah Bertugas Mengikut Nama")
-            pilih_ind = st.selectbox("Pilih Imam / Bilal untuk Lihat Rekod Individu:", df_all_imam['nama_penuh'].tolist(), key="sel_ind_history")
-            c = conn.cursor()
-            c.execute("SELECT COALESCE(SUM(jumlah_waktu_hari), 0) FROM kehadiran_imam WHERE nama_pegawai = %s", (pilih_ind,))
-            tot_waktu_ind = int(c.fetchone()[0] or 0)
-            c.execute("SELECT COALESCE(SUM(jumlah_elaun), 0.0) FROM rekod_elaun WHERE nama_penerima = %s", (pilih_ind,))
-            tot_elaun_ind = float(c.fetchone()[0] or 0.0)
+                if not df_all_imam.empty:
+                    with st.expander("✏️ Kemaskini Profil / Kadar Elaun / Status Imam & Bilal"):
+                        imam_map = {f"#{r['id']} - {r['nama_penuh']} ({r['jawatan_utama']})": r for _, r in df_all_imam.iterrows()}
+                        sel_imam_lbl = st.selectbox("Pilih Profil untuk Dikemaskini:", list(imam_map.keys()), key="sel_edit_imam_prof")
+                        im_t = imam_map[sel_imam_lbl]
 
-            ic_ind1, ic_ind2 = st.columns(2)
-            ic_ind1.metric(f"Jumlah Terkumpul Kehadiran ({pilih_ind})", f"{tot_waktu_ind} waktu")
-            ic_ind2.metric(f"Jumlah Terkumpul Elaun Direkod ({pilih_ind})", f"RM {tot_elaun_ind:,.2f}")
+                        with st.form("form_edit_imam_prof"):
+                            ei1, ei2, ei3 = st.columns([2, 1.2, 1.2])
+                            up_im_nama = ei1.text_input("Nama Penuh", value=im_t['nama_penuh'])
+                            j_list_im = ["Imam Rawatib", "Imam Jemputan / Tarawih", "Bilal / Muazzin", "Siak / Kebersihan Surau"]
+                            up_im_jwt = ei2.selectbox("Jawatan Utama", j_list_im, index=j_list_im.index(im_t['jawatan_utama']) if im_t['jawatan_utama'] in j_list_im else 0)
+                            up_im_st = ei3.selectbox("Status", ["Aktif", "Tidak Aktif"], index=0 if im_t['status'] == "Aktif" else 1)
 
-            df_el_ind = pd.read_sql_query(
-                """SELECT bulan_elaun AS "Bulan", jawatan_tugas AS "Tugas", bilangan_waktu AS "Waktu",
-                          kadar_sewaktu AS "Kadar (RM)", elaun_tetap AS "Tetap (RM)", jumlah_elaun AS "Jumlah (RM)",
-                          COALESCE(no_baucar_pv, '-') AS "No. Baucar PV"
-                   FROM rekod_elaun WHERE nama_penerima = %s ORDER BY id DESC""",
-                conn, params=(pilih_ind,)
+                            ei4, ei5, ei6 = st.columns(3)
+                            up_im_kp = ei4.text_input("No. Kad Pengenalan", value=im_t['no_kp'] or "")
+                            up_im_tel = ei5.text_input("No. Telefon", value=im_t['no_telefon'] or "")
+                            up_im_bank = ei6.text_input("Nama Bank", value=im_t['nama_bank'] or "")
+
+                            ei7, ei8, ei9 = st.columns([1.4, 1, 1])
+                            up_im_ak = ei7.text_input("No. Akaun Bank", value=im_t['no_akaun'] or "")
+                            up_im_kadar = ei8.number_input("Kadar Sewaktu (RM)", min_value=0.0, value=float(im_t['kadar_sewaktu_lalai'] or 0.0), step=1.0, format="%.2f")
+                            up_im_tetap = ei9.number_input("Elaun Tetap Bulanan (RM)", min_value=0.0, value=float(im_t['elaun_tetap_lalai'] or 0.0), step=10.0, format="%.2f")
+
+                            if st.form_submit_button("💾 Simpan Kemaskini Profil", type="primary", use_container_width=True):
+                                if up_im_nama.strip():
+                                    try:
+                                        c = conn.cursor()
+                                        nama_lama = im_t['nama_penuh']
+                                        nama_baru_im = up_im_nama.strip()
+                                        c.execute("""UPDATE senarai_imam_bilal
+                                            SET nama_penuh=%s, no_kp=%s, no_telefon=%s, jawatan_utama=%s, nama_bank=%s, no_akaun=%s,
+                                                kadar_sewaktu_lalai=%s, elaun_tetap_lalai=%s, status=%s
+                                            WHERE id=%s""",
+                                            (nama_baru_im, up_im_kp.strip(), up_im_tel.strip(), up_im_jwt,
+                                             up_im_bank.strip(), up_im_ak.strip(), float(up_im_kadar), float(up_im_tetap),
+                                             up_im_st, int(im_t['id'])))
+                                        if nama_baru_im != nama_lama:
+                                            c.execute("UPDATE kehadiran_imam SET nama_pegawai = %s WHERE nama_pegawai = %s", (nama_baru_im, nama_lama))
+                                            c.execute("UPDATE rekod_elaun SET nama_penerima = %s WHERE nama_penerima = %s", (nama_baru_im, nama_lama))
+                                        conn.commit()
+                                        log_audit(user['nama_penuh'], "KEMASKINI PROFIL IMAM/BILAL", f"Profil #{im_t['id']} ({nama_baru_im}) dikemaskini.")
+                                        st.success("Profil berjaya dikemaskini!")
+                                        st.rerun()
+                                    except DBIntegrityError:
+
+                                        conn.rollback()
+                                        st.error("Nama tersebut sudah digunakan oleh rekod lain!")
+
+            # Paparan Rekod Individu Mengikut Nama Imam / Bilal Dipilih
+            if not df_all_imam.empty:
+                st.divider()
+                st.markdown("##### 🗂️ Rekod Individu & Sejarah Bertugas Mengikut Nama")
+                pilih_ind = st.selectbox("Pilih Imam / Bilal untuk Lihat Rekod Individu:", df_all_imam['nama_penuh'].tolist(), key="sel_ind_history")
+                c = conn.cursor()
+                c.execute("SELECT COALESCE(SUM(jumlah_waktu_hari), 0) FROM kehadiran_imam WHERE nama_pegawai = %s", (pilih_ind,))
+                tot_waktu_ind = int(c.fetchone()[0] or 0)
+                c.execute("SELECT COALESCE(SUM(jumlah_elaun), 0.0) FROM rekod_elaun WHERE nama_penerima = %s", (pilih_ind,))
+                tot_elaun_ind = float(c.fetchone()[0] or 0.0)
+
+                ic_ind1, ic_ind2 = st.columns(2)
+                ic_ind1.metric(f"Jumlah Terkumpul Kehadiran ({pilih_ind})", f"{tot_waktu_ind} waktu")
+                ic_ind2.metric(f"Jumlah Terkumpul Elaun Direkod ({pilih_ind})", f"RM {tot_elaun_ind:,.2f}")
+
+                df_el_ind = pd.read_sql_query(
+                    """SELECT bulan_elaun AS "Bulan", jawatan_tugas AS "Tugas", bilangan_waktu AS "Waktu",
+                              kadar_sewaktu AS "Kadar (RM)", elaun_tetap AS "Tetap (RM)", jumlah_elaun AS "Jumlah (RM)",
+                              COALESCE(no_baucar_pv, '-') AS "No. Baucar PV"
+                       FROM rekod_elaun WHERE nama_penerima = %s ORDER BY id DESC""",
+                    conn, params=(pilih_ind,)
+                )
+                if not df_el_ind.empty:
+                    st.dataframe(
+                        df_el_ind.style.format({
+                            "Kadar (RM)": "RM {:,.2f}",
+                            "Tetap (RM)": "RM {:,.2f}",
+                            "Jumlah (RM)": "RM {:,.2f}"
+                        }),
+                        use_container_width=True, hide_index=True
+                    )
+                else:
+                    st.info(f"Belum ada sejarah rekod elaun bagi {pilih_ind}.")
+
+        # ---------------------------------------------------------------------
+        # TAB 4: SEJARAH REKOD ELAUN & CETAKAN PENYATA KEHADIRAN
+        # ---------------------------------------------------------------------
+        with tab_el4:
+            st.markdown("##### 📜 Semua Sejarah Rekod Kiraan Elaun")
+            df_el = pd.read_sql_query(
+                """SELECT id, tarikh_rekod, bulan_elaun, nama_penerima, jawatan_tugas,
+                          bilangan_waktu, kadar_sewaktu, elaun_tetap, jumlah_elaun,
+                          COALESCE(no_baucar_pv, '-') AS no_baucar_pv, catatan
+                   FROM rekod_elaun ORDER BY id DESC""",
+                conn
             )
-            if not df_el_ind.empty:
+            if df_el.empty:
+                st.info("Belum ada rekod kiraan elaun disimpan.")
+            else:
+                df_el['Tarikh Dwikalendar'] = df_el['tarikh_rekod'].apply(format_tarikh_dwikalendar)
                 st.dataframe(
-                    df_el_ind.style.format({
+                    df_el[['id', 'Tarikh Dwikalendar', 'bulan_elaun', 'nama_penerima', 'jawatan_tugas',
+                           'bilangan_waktu', 'kadar_sewaktu', 'elaun_tetap', 'jumlah_elaun', 'no_baucar_pv']].rename(columns={
+                        'id': 'ID', 'bulan_elaun': 'Bulan', 'nama_penerima': 'Nama Penerima',
+                        'jawatan_tugas': 'Tugas', 'bilangan_waktu': 'Waktu',
+                        'kadar_sewaktu': 'Kadar (RM)', 'elaun_tetap': 'Tetap (RM)',
+                        'jumlah_elaun': 'Jumlah (RM)', 'no_baucar_pv': 'No. Baucar PV'
+                    }).style.format({
                         "Kadar (RM)": "RM {:,.2f}",
                         "Tetap (RM)": "RM {:,.2f}",
                         "Jumlah (RM)": "RM {:,.2f}"
                     }),
                     use_container_width=True, hide_index=True
                 )
-            else:
-                st.info(f"Belum ada sejarah rekod elaun bagi {pilih_ind}.")
 
-    # ---------------------------------------------------------------------
-    # TAB 4: SEJARAH REKOD ELAUN & CETAKAN PENYATA KEHADIRAN
-    # ---------------------------------------------------------------------
-    with tab_el4:
-        st.markdown("##### 📜 Semua Sejarah Rekod Kiraan Elaun")
-        df_el = pd.read_sql_query(
-            """SELECT id, tarikh_rekod, bulan_elaun, nama_penerima, jawatan_tugas,
-                      bilangan_waktu, kadar_sewaktu, elaun_tetap, jumlah_elaun,
-                      COALESCE(no_baucar_pv, '-') AS no_baucar_pv, catatan
-               FROM rekod_elaun ORDER BY id DESC""",
-            conn
-        )
-        if df_el.empty:
-            st.info("Belum ada rekod kiraan elaun disimpan.")
-        else:
-            df_el['Tarikh Dwikalendar'] = df_el['tarikh_rekod'].apply(format_tarikh_dwikalendar)
-            st.dataframe(
-                df_el[['id', 'Tarikh Dwikalendar', 'bulan_elaun', 'nama_penerima', 'jawatan_tugas',
-                       'bilangan_waktu', 'kadar_sewaktu', 'elaun_tetap', 'jumlah_elaun', 'no_baucar_pv']].rename(columns={
-                    'id': 'ID', 'bulan_elaun': 'Bulan', 'nama_penerima': 'Nama Penerima',
-                    'jawatan_tugas': 'Tugas', 'bilangan_waktu': 'Waktu',
-                    'kadar_sewaktu': 'Kadar (RM)', 'elaun_tetap': 'Tetap (RM)',
-                    'jumlah_elaun': 'Jumlah (RM)', 'no_baucar_pv': 'No. Baucar PV'
-                }).style.format({
-                    "Kadar (RM)": "RM {:,.2f}",
-                    "Tetap (RM)": "RM {:,.2f}",
-                    "Jumlah (RM)": "RM {:,.2f}"
-                }),
-                use_container_width=True, hide_index=True
+            st.divider()
+            st.markdown("##### 🖨️ Cetak Log Kehadiran Bulanan (Lampiran Audit Baucar)")
+            df_att_summary = pd.read_sql_query(
+                """SELECT DISTINCT bulan_tahun, nama_pegawai, jawatan_tugas
+                   FROM kehadiran_imam ORDER BY bulan_tahun DESC, nama_pegawai ASC""",
+                conn
             )
+            if df_att_summary.empty:
+                st.info("Belum ada rekod kehadiran harian untuk dicetak.")
+            else:
+                att_opts = {
+                    f"{r['bulan_tahun']} | {r['nama_pegawai']} ({r['jawatan_tugas']})": (r['bulan_tahun'], r['nama_pegawai'], r['jawatan_tugas'])
+                    for _, r in df_att_summary.iterrows()
+                }
+                pilih_cetak_att = st.selectbox("Pilih Rekod Kehadiran untuk Dicetak:", list(att_opts.keys()), key="sel_print_att")
+                if st.button("🖨️ Jana & Cetak Penyata Kehadiran", key="btn_print_att"):
+                    b_sel, n_sel, j_sel = att_opts[pilih_cetak_att]
+                    df_det = pd.read_sql_query(
+                        """SELECT tarikh, subuh, zohor, asar, maghrib, isyak, solat_pilihan_json, jumlah_waktu_hari
+                           FROM kehadiran_imam
+                           WHERE bulan_tahun = %s AND nama_pegawai = %s AND jawatan_tugas = %s
+                           ORDER BY tarikh ASC""",
+                        conn, params=(b_sel, n_sel, j_sel)
+                    )
+                    rows_html_att = ""
+                    tot_w_print = 0
+                    for _, rd in df_det.iterrows():
+                        tot_w_print += int(rd['jumlah_waktu_hari'])
+                        extra_txt = "-"
+                        if rd['solat_pilihan_json']:
+                            try:
+                                ex_d = json.loads(rd['solat_pilihan_json'])
+                                aktif_ex = [k for k, v in ex_d.items() if v]
+                                if aktif_ex:
+                                    extra_txt = ", ".join(aktif_ex)
+                            except Exception:
+                                pass
+                        rows_html_att += f"""
+                        <tr>
+                            <td>{format_tarikh_dwikalendar(rd['tarikh'])}</td>
+                            <td style="text-align:center;">{'✔' if rd['subuh'] else '-'}</td>
+                            <td style="text-align:center;">{'✔' if rd['zohor'] else '-'}</td>
+                            <td style="text-align:center;">{'✔' if rd['asar'] else '-'}</td>
+                            <td style="text-align:center;">{'✔' if rd['maghrib'] else '-'}</td>
+                            <td style="text-align:center;">{'✔' if rd['isyak'] else '-'}</td>
+                            <td>{extra_txt}</td>
+                            <td style="text-align:center;font-weight:bold;">{rd['jumlah_waktu_hari']}</td>
+                        </tr>"""
 
-        st.divider()
-        st.markdown("##### 🖨️ Cetak Log Kehadiran Bulanan (Lampiran Audit Baucar)")
-        df_att_summary = pd.read_sql_query(
-            """SELECT DISTINCT bulan_tahun, nama_pegawai, jawatan_tugas
-               FROM kehadiran_imam ORDER BY bulan_tahun DESC, nama_pegawai ASC""",
-            conn
-        )
-        if df_att_summary.empty:
-            st.info("Belum ada rekod kehadiran harian untuk dicetak.")
-        else:
-            att_opts = {
-                f"{r['bulan_tahun']} | {r['nama_pegawai']} ({r['jawatan_tugas']})": (r['bulan_tahun'], r['nama_pegawai'], r['jawatan_tugas'])
-                for _, r in df_att_summary.iterrows()
-            }
-            pilih_cetak_att = st.selectbox("Pilih Rekod Kehadiran untuk Dicetak:", list(att_opts.keys()), key="sel_print_att")
-            if st.button("🖨️ Jana & Cetak Penyata Kehadiran", key="btn_print_att"):
-                b_sel, n_sel, j_sel = att_opts[pilih_cetak_att]
-                df_det = pd.read_sql_query(
-                    """SELECT tarikh, subuh, zohor, asar, maghrib, isyak, solat_pilihan_json, jumlah_waktu_hari
-                       FROM kehadiran_imam
-                       WHERE bulan_tahun = %s AND nama_pegawai = %s AND jawatan_tugas = %s
-                       ORDER BY tarikh ASC""",
-                    conn, params=(b_sel, n_sel, j_sel)
-                )
-                rows_html_att = ""
-                tot_w_print = 0
-                for _, rd in df_det.iterrows():
-                    tot_w_print += int(rd['jumlah_waktu_hari'])
-                    extra_txt = "-"
-                    if rd['solat_pilihan_json']:
-                        try:
-                            ex_d = json.loads(rd['solat_pilihan_json'])
-                            aktif_ex = [k for k, v in ex_d.items() if v]
-                            if aktif_ex:
-                                extra_txt = ", ".join(aktif_ex)
-                        except Exception:
-                            pass
-                    rows_html_att += f"""
-                    <tr>
-                        <td>{format_tarikh_dwikalendar(rd['tarikh'])}</td>
-                        <td style="text-align:center;">{'✔' if rd['subuh'] else '-'}</td>
-                        <td style="text-align:center;">{'✔' if rd['zohor'] else '-'}</td>
-                        <td style="text-align:center;">{'✔' if rd['asar'] else '-'}</td>
-                        <td style="text-align:center;">{'✔' if rd['maghrib'] else '-'}</td>
-                        <td style="text-align:center;">{'✔' if rd['isyak'] else '-'}</td>
-                        <td>{extra_txt}</td>
-                        <td style="text-align:center;font-weight:bold;">{rd['jumlah_waktu_hari']}</td>
-                    </tr>"""
+                    tarikh_cetak_dwi = format_tarikh_dwikalendar(masa_sekarang().strftime("%Y-%m-%d %H:%M"), sertakan_masa=True)
+                    html_att = f"""<!DOCTYPE html>
+    <html>
+    <head>
+        <meta charset="utf-8">
+        <title>Rekod Kehadiran {n_sel} - {b_sel}</title>
+        <style>
+            body {{ font-family: 'Segoe UI', Arial, sans-serif; padding: 25px; color: #222; }}
+            .header {{ text-align: center; border-bottom: 3px double #1E4C2B; padding-bottom: 10px; margin-bottom: 18px; }}
+            .header h1 {{ margin: 0; font-size: 22px; color: #1E4C2B; text-transform: uppercase; }}
+            table {{ width: 100%; border-collapse: collapse; font-size: 12.5px; margin-top: 12px; }}
+            th, td {{ border: 1px solid #444; padding: 6px 8px; }}
+            th {{ background: #1E4C2B; color: #fff; }}
+            .sign {{ display: flex; justify-content: space-between; margin-top: 50px; }}
+            .sign-box {{ width: 30%; text-align: center; border-top: 1px solid #000; padding-top: 5px; font-weight: bold; font-size: 12.5px; }}
+            @media print {{ .btn {{ display: none; }} }}
+        </style>
+    </head>
+    <body>
+        <button class="btn" onclick="window.print()" style="background:#1E4C2B;color:#fff;padding:8px 16px;border:none;cursor:pointer;border-radius:4px;margin-bottom:15px;font-weight:bold;">🖨️ Cetak / Simpan PDF</button>
+        <div class="header">
+            <h1>{nama_surau}</h1>
+            <h3 style="margin:4px 0;">REKOD KEHADIRAN TUGAS IMAM / BILAL / SIAK</h3>
+            <div><strong>Nama:</strong> {n_sel} &nbsp;|&nbsp; <strong>Tugas:</strong> {j_sel} &nbsp;|&nbsp; <strong>Bulan:</strong> {b_sel}</div>
+        </div>
+        <table>
+            <tr>
+                <th>Tarikh (Masihi / Hijrah)</th>
+                <th>Subuh</th><th>Zohor</th><th>Asar</th><th>Maghrib</th><th>Isyak</th>
+                <th>Solat / Tugas Tambahan</th>
+                <th>Jumlah</th>
+            </tr>
+            {rows_html_att}
+            <tr style="background:#f0f7f2;font-weight:bold;">
+                <td colspan="7" style="text-align:right;">JUMLAH KESELURUHAN WAKTU BERTUGAS:</td>
+                <td style="text-align:center;font-size:14px;color:#1E4C2B;">{tot_w_print}</td>
+            </tr>
+        </table>
+        <div style="font-size:11px;color:#555;margin-top:8px;">Tarikh Cetakan: {tarikh_cetak_dwi}</div>
+        <div class="sign">
+            <div class="sign-box">Tandatangan Pegawai<br>({n_sel})</div>
+            <div class="sign-box">Disemak Oleh<br>(Bendahari / Setiausaha)</div>
+            <div class="sign-box">Disahkan Oleh<br>(Pengerusi Surau)</div>
+        </div>
+        <script>window.print();</script>
+    </body>
+    </html>"""
+                    show_printable_html(html_att, f"Kehadiran_{n_sel}_{b_sel}.html")
 
-                tarikh_cetak_dwi = format_tarikh_dwikalendar(masa_sekarang().strftime("%Y-%m-%d %H:%M"), sertakan_masa=True)
-                html_att = f"""<!DOCTYPE html>
-<html>
-<head>
-    <meta charset="utf-8">
-    <title>Rekod Kehadiran {n_sel} - {b_sel}</title>
-    <style>
-        body {{ font-family: 'Segoe UI', Arial, sans-serif; padding: 25px; color: #222; }}
-        .header {{ text-align: center; border-bottom: 3px double #1E4C2B; padding-bottom: 10px; margin-bottom: 18px; }}
-        .header h1 {{ margin: 0; font-size: 22px; color: #1E4C2B; text-transform: uppercase; }}
-        table {{ width: 100%; border-collapse: collapse; font-size: 12.5px; margin-top: 12px; }}
-        th, td {{ border: 1px solid #444; padding: 6px 8px; }}
-        th {{ background: #1E4C2B; color: #fff; }}
-        .sign {{ display: flex; justify-content: space-between; margin-top: 50px; }}
-        .sign-box {{ width: 30%; text-align: center; border-top: 1px solid #000; padding-top: 5px; font-weight: bold; font-size: 12.5px; }}
-        @media print {{ .btn {{ display: none; }} }}
-    </style>
-</head>
-<body>
-    <button class="btn" onclick="window.print()" style="background:#1E4C2B;color:#fff;padding:8px 16px;border:none;cursor:pointer;border-radius:4px;margin-bottom:15px;font-weight:bold;">🖨️ Cetak / Simpan PDF</button>
-    <div class="header">
-        <h1>{nama_surau}</h1>
-        <h3 style="margin:4px 0;">REKOD KEHADIRAN TUGAS IMAM / BILAL / SIAK</h3>
-        <div><strong>Nama:</strong> {n_sel} &nbsp;|&nbsp; <strong>Tugas:</strong> {j_sel} &nbsp;|&nbsp; <strong>Bulan:</strong> {b_sel}</div>
-    </div>
-    <table>
-        <tr>
-            <th>Tarikh (Masihi / Hijrah)</th>
-            <th>Subuh</th><th>Zohor</th><th>Asar</th><th>Maghrib</th><th>Isyak</th>
-            <th>Solat / Tugas Tambahan</th>
-            <th>Jumlah</th>
-        </tr>
-        {rows_html_att}
-        <tr style="background:#f0f7f2;font-weight:bold;">
-            <td colspan="7" style="text-align:right;">JUMLAH KESELURUHAN WAKTU BERTUGAS:</td>
-            <td style="text-align:center;font-size:14px;color:#1E4C2B;">{tot_w_print}</td>
-        </tr>
-    </table>
-    <div style="font-size:11px;color:#555;margin-top:8px;">Tarikh Cetakan: {tarikh_cetak_dwi}</div>
-    <div class="sign">
-        <div class="sign-box">Tandatangan Pegawai<br>({n_sel})</div>
-        <div class="sign-box">Disemak Oleh<br>(Bendahari / Setiausaha)</div>
-        <div class="sign-box">Disahkan Oleh<br>(Pengerusi Surau)</div>
-    </div>
-    <script>window.print();</script>
-</body>
-</html>"""
-                show_printable_html(html_att, f"Kehadiran_{n_sel}_{b_sel}.html")
-finally:
-    conn.close()
+    finally:
+        conn.close()
 
 # =========================================================================
 # HALAMAN LOG MASUK
